@@ -1,0 +1,17 @@
+# Optional offline AI & document packages for ScoreOS
+# ScoreOS stays fast on low-end PCs WITHOUT these by using API providers (e.g. OpenRouter, Gemini, Groq).
+# Install only what you need:
+#   pip install -r backend/requirements-optional.txt
+
+# 100% offline multilingual embeddings (intfloat/multilingual-e5-small, ~118 MB ONNX cache, 100+ languages):
+# Can be downloaded in one click from Settings -> AI Providers once fastembed is installed.
+# fastembed>=0.6.0
+
+# Optional local OCR (if you ever enable local OCR adapters instead of Vision AI):
+# rapidocr-onnxruntime>=1.4.0
+
+# Heavy alternatives (large downloads; check wheel compatibility for your OS/Python):
+# docling>=2.0.0
+# paddlepaddle>=3.0.0
+# paddleocr>=2.9.0
+# pytesseract>=0.3.13

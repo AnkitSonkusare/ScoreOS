@@ -1,0 +1,1301 @@
+from __future__ import annotations
+
+import base64
+import json
+import logging
+import time
+from collections.abc import AsyncIterator
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+
+from sqlalchemy import desc
+from sqlalchemy.orm import Session
+
+from app.ai.prompts.academic import build_system_prompt
+from app.ai.providers.openai_compat import (
+    AIProviderError,
+    list_models,
+    normalize_base_url,
+    stream_chat_completion,
+    test_connection,
+)
+from app.core.config import Settings
+from app.core.exceptions import NotFoundError, ScoreOSError
+from app.core.logging_config import mask_api_key
+from app.core.secrets import SecretStore
+from app.document_processing.ocr.provider import get_ocr_provider
+from app.document_processing.parsers.factory import parse_document
+from app.document_processing.validators import IMAGE_EXTENSIONS, validate_upload
+from app.models.academic import Subject, SyllabusTopic, SyllabusUnit
+from app.models.chat import (
+    AIProviderConfig,
+    Conversation,
+    Message,
+    MessageAttachment,
+    MessageCitation,
+)
+from app.rag.context.assembler import assemble_context
+from app.rag.embeddings.local_embedder import (
+    DEFAULT_LOCAL_EMBEDDING_MODEL,
+    embed_texts_local,
+    is_fastembed_available,
+    is_fastembed_model_cached,
+)
+from app.rag.retrievers.hybrid import hybrid_retrieve
+from app.rag.vector_store import QdrantLocalAdapter
+from app.schemas.chat import (
+    AttachmentOut,
+    CitationOut,
+    ConversationCreate,
+    ConversationDetailOut,
+    ConversationOut,
+    ConversationUpdate,
+    FetchModelsPreviewRequest,
+    MessageOut,
+    ProviderCreate,
+    ProviderModelsResult,
+    ProviderOut,
+    ProviderRoutingSummaryOut,
+    ProviderTestResult,
+    ProviderUpdate,
+    SlotRoutingOut,
+)
+from app.services.settings_service import (
+    get_general_settings,
+    get_learner_profile,
+    log_activity,
+)
+
+logger = logging.getLogger(__name__)
+
+
+def serialize_provider(p: AIProviderConfig) -> ProviderOut:
+    return ProviderOut(
+        id=p.id,
+        name=p.name,
+        provider_type=p.provider_type,
+        base_url=p.base_url,
+        has_api_key=bool(p.encrypted_api_key),
+        api_key_hint=p.api_key_hint,
+        chat_model=p.chat_model,
+        image_model=p.image_model,
+        ocr_model=p.ocr_model,
+        embedding_model=p.embedding_model,
+        temperature=p.temperature,
+        max_tokens=p.max_tokens,
+        timeout_seconds=p.timeout_seconds,
+        is_default_chat=p.is_default_chat,
+        is_default_image=p.is_default_image,
+        is_default_ocr=p.is_default_ocr,
+        is_default_embedding=p.is_default_embedding,
+        is_local=p.is_local,
+        is_enabled=p.is_enabled,
+        last_status=p.last_status,
+        last_error=p.last_error,
+        last_tested_at=p.last_tested_at,
+        created_at=p.created_at,
+        updated_at=p.updated_at,
+    )
+
+
+def list_providers(db: Session) -> list[ProviderOut]:
+    rows = db.query(AIProviderConfig).order_by(AIProviderConfig.created_at.desc()).all()
+    return [serialize_provider(p) for p in rows]
+
+
+def create_provider(db: Session, payload: ProviderCreate, secret_store: SecretStore) -> ProviderOut:
+    if payload.is_default_chat:
+        db.query(AIProviderConfig).update({AIProviderConfig.is_default_chat: False})
+    if payload.is_default_image:
+        db.query(AIProviderConfig).update({AIProviderConfig.is_default_image: False})
+    if payload.is_default_ocr:
+        db.query(AIProviderConfig).update({AIProviderConfig.is_default_ocr: False})
+    if payload.is_default_embedding:
+        db.query(AIProviderConfig).update({AIProviderConfig.is_default_embedding: False})
+
+    # Auto-assign defaults smoothly when a slot is currently empty
+    has_default_chat = db.query(AIProviderConfig).filter(AIProviderConfig.is_default_chat.is_(True)).count() > 0
+    has_default_image = db.query(AIProviderConfig).filter(AIProviderConfig.is_default_image.is_(True)).count() > 0
+    has_default_ocr = db.query(AIProviderConfig).filter(AIProviderConfig.is_default_ocr.is_(True)).count() > 0
+    has_default_emb = (
+        db.query(AIProviderConfig).filter(AIProviderConfig.is_default_embedding.is_(True)).count() > 0
+    )
+
+    encrypted = secret_store.encrypt(payload.api_key)
+    hint = mask_api_key(payload.api_key) if payload.api_key else None
+    is_local = payload.is_local or payload.provider_type in ("ollama", "lm_studio", "local_fastembed")
+    base_url = (
+        "local://fastembed"
+        if payload.provider_type == "local_fastembed"
+        else normalize_base_url(payload.base_url)
+    )
+    emb_model = (
+        payload.embedding_model or DEFAULT_LOCAL_EMBEDDING_MODEL
+        if payload.provider_type == "local_fastembed"
+        else (payload.embedding_model or None)
+    )
+    img_model = None if payload.provider_type == "local_fastembed" else (payload.image_model or None)
+    ocr_mod = None if payload.provider_type == "local_fastembed" else (payload.ocr_model or None)
+
+    row = AIProviderConfig(
+        name=payload.name,
+        provider_type=payload.provider_type,
+        base_url=base_url,
+        encrypted_api_key=None if payload.provider_type == "local_fastembed" else encrypted,
+        api_key_hint=None if payload.provider_type == "local_fastembed" else hint,
+        chat_model=None if payload.provider_type == "local_fastembed" else (payload.chat_model or None),
+        image_model=img_model,
+        ocr_model=ocr_mod,
+        embedding_model=emb_model,
+        temperature=payload.temperature,
+        max_tokens=payload.max_tokens,
+        timeout_seconds=payload.timeout_seconds,
+        is_default_chat=False
+        if payload.provider_type == "local_fastembed"
+        else (payload.is_default_chat or (not has_default_chat and bool(payload.chat_model))),
+        is_default_image=False
+        if payload.provider_type == "local_fastembed"
+        else (payload.is_default_image or (not has_default_image and bool(img_model))),
+        is_default_ocr=False
+        if payload.provider_type == "local_fastembed"
+        else (payload.is_default_ocr or (not has_default_ocr and bool(ocr_mod))),
+        is_default_embedding=payload.is_default_embedding or (not has_default_emb and bool(emb_model)),
+        is_local=is_local,
+        is_enabled=payload.is_enabled,
+    )
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+    return serialize_provider(row)
+
+
+def update_provider(
+    db: Session,
+    provider_id: str,
+    payload: ProviderUpdate,
+    secret_store: SecretStore,
+) -> ProviderOut:
+    row = db.query(AIProviderConfig).filter(AIProviderConfig.id == provider_id).first()
+    if not row:
+        raise NotFoundError("AI provider", provider_id)
+    data = payload.model_dump(exclude_unset=True)
+    clear_key = data.pop("clear_api_key", False)
+    new_key = data.pop("api_key", None)
+    if clear_key:
+        row.encrypted_api_key = None
+        row.api_key_hint = None
+    elif new_key is not None and new_key.strip():
+        row.encrypted_api_key = secret_store.encrypt(new_key)
+        row.api_key_hint = mask_api_key(new_key)
+
+    for k, v in data.items():
+        if k == "base_url" and v:
+            v = "local://fastembed" if row.provider_type == "local_fastembed" else normalize_base_url(v)
+        setattr(row, k, v)
+    db.commit()
+    db.refresh(row)
+    return serialize_provider(row)
+
+
+def set_default_provider(db: Session, provider_id: str, role: str) -> ProviderOut:
+    row = db.query(AIProviderConfig).filter(AIProviderConfig.id == provider_id).first()
+    if not row:
+        raise NotFoundError("AI provider", provider_id)
+    if role == "chat":
+        if not row.chat_model:
+            raise ScoreOSError("Configure a text/chat model on this provider first.", code="missing_chat_model")
+        db.query(AIProviderConfig).update({AIProviderConfig.is_default_chat: False})
+        row.is_default_chat = True
+    elif role == "image":
+        if not row.image_model:
+            raise ScoreOSError("Configure an image/vision model on this provider first.", code="missing_image_model")
+        db.query(AIProviderConfig).update({AIProviderConfig.is_default_image: False})
+        row.is_default_image = True
+    elif role == "ocr":
+        if not row.ocr_model:
+            raise ScoreOSError("Configure an OCR model on this provider first.", code="missing_ocr_model")
+        db.query(AIProviderConfig).update({AIProviderConfig.is_default_ocr: False})
+        row.is_default_ocr = True
+    else:
+        if not row.embedding_model:
+            raise ScoreOSError(
+                "Configure an embedding model on this provider first.", code="missing_embedding_model"
+            )
+        db.query(AIProviderConfig).update({AIProviderConfig.is_default_embedding: False})
+        row.is_default_embedding = True
+    db.commit()
+    db.refresh(row)
+    return serialize_provider(row)
+
+
+def delete_provider(db: Session, provider_id: str) -> None:
+    row = db.query(AIProviderConfig).filter(AIProviderConfig.id == provider_id).first()
+    if not row:
+        raise NotFoundError("AI provider", provider_id)
+    db.delete(row)
+    db.commit()
+
+
+def ensure_local_embedding_provider(db: Session) -> AIProviderConfig | None:
+    """Seeds the built-in 100% local FastEmbed provider if installed and not yet registered."""
+    if not is_fastembed_available():
+        return None
+    existing = (
+        db.query(AIProviderConfig)
+        .filter(AIProviderConfig.provider_type == "local_fastembed")
+        .first()
+    )
+    if existing:
+        return existing
+    has_default_emb = (
+        db.query(AIProviderConfig)
+        .filter(AIProviderConfig.is_default_embedding.is_(True), AIProviderConfig.is_enabled.is_(True))
+        .count()
+        > 0
+    )
+    row = AIProviderConfig(
+        name="Local Offline Embeddings",
+        provider_type="local_fastembed",
+        base_url="local://fastembed",
+        encrypted_api_key=None,
+        api_key_hint=None,
+        chat_model=None,
+        embedding_model=DEFAULT_LOCAL_EMBEDDING_MODEL,
+        temperature=0.0,
+        max_tokens=512,
+        timeout_seconds=60,
+        is_default_chat=False,
+        is_default_embedding=not has_default_emb,
+        is_local=True,
+        is_enabled=True,
+        last_status="untested",
+    )
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+    return row
+
+
+async def test_provider(
+    db: Session,
+    provider_id: str,
+    secret_store: SecretStore,
+) -> ProviderTestResult:
+    row = db.query(AIProviderConfig).filter(AIProviderConfig.id == provider_id).first()
+    if not row:
+        raise NotFoundError("AI provider", provider_id)
+    if row.provider_type == "local_fastembed":
+        import asyncio
+        import time
+        from pathlib import Path
+
+        t0 = time.perf_counter()
+        try:
+            cache_dir = Path(__file__).resolve().parents[3] / "data" / "indexes" / "models" / "fastembed"
+            emb = await asyncio.to_thread(
+                embed_texts_local,
+                ["ScoreOS local embedding health check"],
+                model=row.embedding_model or DEFAULT_LOCAL_EMBEDDING_MODEL,
+                cache_dir=cache_dir,
+            )
+            ms = int((time.perf_counter() - t0) * 1000)
+            row.last_status = "connected"
+            row.last_error = None
+            row.last_tested_at = datetime.now(timezone.utc)
+            db.commit()
+            return ProviderTestResult(
+                ok=True,
+                status="connected",
+                message=f"Local ONNX model '{emb.model}' ready ({emb.dimension}-dim vectors, 100% offline)",
+                latency_ms=ms,
+                models_found=1,
+                chat_ok=None,
+                embedding_ok=True,
+            )
+        except Exception as exc:
+            row.last_status = "error"
+            row.last_error = str(exc)
+            row.last_tested_at = datetime.now(timezone.utc)
+            db.commit()
+            return ProviderTestResult(
+                ok=False,
+                status="error",
+                message=str(exc),
+                latency_ms=int((time.perf_counter() - t0) * 1000),
+                models_found=0,
+                chat_ok=None,
+                embedding_ok=False,
+            )
+
+    api_key = secret_store.decrypt(row.encrypted_api_key)
+    test_timeout = (
+        min(max(row.timeout_seconds, 90), 120)
+        if row.is_local or row.provider_type in ("ollama", "lm_studio")
+        else min(row.timeout_seconds, 30)
+    )
+    res = await test_connection(
+        base_url=row.base_url,
+        api_key=api_key,
+        provider_type=row.provider_type,
+        chat_model=row.chat_model,
+        embedding_model=row.embedding_model,
+        timeout_seconds=test_timeout,
+    )
+    row.last_status = res["status"]
+    row.last_error = None if res["ok"] else res["message"]
+    row.last_tested_at = datetime.now(timezone.utc)
+    db.commit()
+    return ProviderTestResult(**res)
+
+
+async def fetch_provider_models(
+    db: Session,
+    provider_id: str,
+    secret_store: SecretStore,
+) -> ProviderModelsResult:
+    row = db.query(AIProviderConfig).filter(AIProviderConfig.id == provider_id).first()
+    if not row:
+        raise NotFoundError("AI provider", provider_id)
+    api_key = secret_store.decrypt(row.encrypted_api_key)
+    try:
+        models = await list_models(
+            base_url=row.base_url,
+            api_key=api_key,
+            provider_type=row.provider_type,
+            timeout_seconds=min(row.timeout_seconds, 25),
+        )
+        return ProviderModelsResult(models=models)
+    except AIProviderError as exc:
+        return ProviderModelsResult(models=[], error=str(exc))
+
+
+def get_active_chat_provider(db: Session) -> AIProviderConfig | None:
+    return (
+        db.query(AIProviderConfig)
+        .filter(
+            AIProviderConfig.is_default_chat.is_(True),
+            AIProviderConfig.is_enabled.is_(True),
+            AIProviderConfig.chat_model.isnot(None),
+        )
+        .first()
+    )
+
+
+def get_active_image_provider(db: Session) -> AIProviderConfig | None:
+    return (
+        db.query(AIProviderConfig)
+        .filter(
+            AIProviderConfig.is_default_image.is_(True),
+            AIProviderConfig.is_enabled.is_(True),
+            AIProviderConfig.image_model.isnot(None),
+        )
+        .first()
+    )
+
+
+def get_active_ocr_provider(db: Session) -> AIProviderConfig | None:
+    return (
+        db.query(AIProviderConfig)
+        .filter(
+            AIProviderConfig.is_default_ocr.is_(True),
+            AIProviderConfig.is_enabled.is_(True),
+            AIProviderConfig.ocr_model.isnot(None),
+        )
+        .first()
+    )
+
+
+def get_active_embedding_provider(db: Session) -> AIProviderConfig | None:
+    return (
+        db.query(AIProviderConfig)
+        .filter(
+            AIProviderConfig.is_default_embedding.is_(True),
+            AIProviderConfig.is_enabled.is_(True),
+            AIProviderConfig.embedding_model.isnot(None),
+        )
+        .first()
+    )
+
+
+def get_active_routing(db: Session, settings: Settings) -> ProviderRoutingSummaryOut:
+    chat_p = get_active_chat_provider(db)
+    img_p = get_active_image_provider(db)
+    ocr_p = get_active_ocr_provider(db)
+    emb_p = get_active_embedding_provider(db)
+    local_ocr = get_ocr_provider(settings.ocr_engine)
+    local_ocr_name = local_ocr.name if local_ocr.is_available else "none"
+    local_emb_avail = is_fastembed_available()
+    local_emb_cached = is_fastembed_model_cached(settings.indexes_dir / "models" / "fastembed")
+
+    text_slot = SlotRoutingOut(
+        role="text",
+        provider_id=chat_p.id if chat_p else None,
+        provider_name=chat_p.name if chat_p else None,
+        model=chat_p.chat_model if chat_p else None,
+        is_local=bool(chat_p.is_local) if chat_p else False,
+        fallback_label=None,
+        status="configured" if chat_p else "unconfigured",
+    )
+
+    if img_p:
+        image_slot = SlotRoutingOut(
+            role="image",
+            provider_id=img_p.id,
+            provider_name=img_p.name,
+            model=img_p.image_model,
+            is_local=bool(img_p.is_local),
+            fallback_label="All resource pages converted to images and sent to Vision AI",
+            status="configured",
+        )
+    elif chat_p:
+        image_slot = SlotRoutingOut(
+            role="image",
+            provider_id=chat_p.id,
+            provider_name=chat_p.name,
+            model=chat_p.chat_model,
+            is_local=bool(chat_p.is_local),
+            fallback_label="Using Text provider for images",
+            status="fallback_to_text",
+        )
+    else:
+        image_slot = SlotRoutingOut(role="image", status="unconfigured")
+
+    ocr_slot = SlotRoutingOut(
+        role="ocr",
+        is_local=False,
+        model=None,
+        provider_name=None,
+        fallback_label="Disabled — using Vision model page-by-page",
+        status="unconfigured",
+    )
+
+    emb_fallback = (
+        f"Local fallback: {DEFAULT_LOCAL_EMBEDDING_MODEL} (cached)"
+        if local_emb_cached
+        else ("Local FastEmbed available (opt-in)" if local_emb_avail else "FTS5 keyword only")
+    )
+    if emb_p:
+        emb_slot = SlotRoutingOut(
+            role="embedding",
+            provider_id=emb_p.id,
+            provider_name=emb_p.name,
+            model=emb_p.embedding_model,
+            is_local=bool(emb_p.is_local),
+            fallback_label=emb_fallback if emb_p.provider_type != "local_fastembed" else "100% offline ONNX",
+            status="configured",
+        )
+    elif local_emb_cached:
+        emb_slot = SlotRoutingOut(
+            role="embedding",
+            provider_name="Local Offline Cache",
+            model=DEFAULT_LOCAL_EMBEDDING_MODEL,
+            is_local=True,
+            fallback_label="Auto-fallback ready",
+            status="local_fallback",
+        )
+    else:
+        emb_slot = SlotRoutingOut(
+            role="embedding",
+            fallback_label=emb_fallback,
+            status="unconfigured",
+        )
+
+    return ProviderRoutingSummaryOut(
+        text=text_slot,
+        image=image_slot,
+        ocr=ocr_slot,
+        embedding=emb_slot,
+        local_ocr_engine=local_ocr_name if settings.ocr_allow_local_fallback else "disabled",
+        local_embedding_available=local_emb_avail,
+        local_embedding_cached=local_emb_cached,
+        local_embedding_model=DEFAULT_LOCAL_EMBEDDING_MODEL,
+    )
+
+
+def _serialize_message(m: Message) -> MessageOut:
+    return MessageOut(
+        id=m.id,
+        conversation_id=m.conversation_id,
+        role=m.role,
+        content=m.content,
+        retrieval_mode=m.retrieval_mode,
+        retrieval_count=m.retrieval_count,
+        model_used=m.model_used,
+        provider_name=m.provider_name,
+        insufficient_context=m.insufficient_context,
+        error_message=m.error_message,
+        duration_ms=m.duration_ms,
+        citations=[CitationOut.model_validate(c) for c in m.citations],
+        attachments=[
+            AttachmentOut(
+                id=a.id,
+                filename=a.filename,
+                mime_type=a.mime_type,
+                is_image=a.is_image,
+                url=f"/api/v1/chat/attachments/{a.id}/file",
+            )
+            for a in m.attachments
+        ],
+        created_at=m.created_at,
+    )
+
+
+async def fetch_provider_models_preview(
+    db: Session,
+    payload: FetchModelsPreviewRequest,
+    secret_store: SecretStore,
+) -> ProviderModelsResult:
+    existing: AIProviderConfig | None = None
+    if payload.provider_id:
+        existing = db.query(AIProviderConfig).filter(AIProviderConfig.id == payload.provider_id).first()
+
+    provider_type = payload.provider_type or (existing.provider_type if existing else "openai_compatible")
+    if provider_type == "local_fastembed":
+        return ProviderModelsResult(models=[DEFAULT_LOCAL_EMBEDDING_MODEL])
+
+    api_key = payload.api_key.strip() if payload.api_key and payload.api_key.strip() else None
+    if not api_key and existing:
+        api_key = secret_store.decrypt(existing.encrypted_api_key)
+
+    raw_url = (payload.base_url or "").strip() or (existing.base_url if existing else "")
+    if not raw_url:
+        return ProviderModelsResult(models=[], error="Base URL is required to fetch models.")
+    clean_url = normalize_base_url(raw_url)
+    try:
+        models = await list_models(
+            base_url=clean_url,
+            api_key=api_key,
+            provider_type=provider_type,
+            timeout_seconds=25,
+        )
+        return ProviderModelsResult(models=models)
+    except AIProviderError as exc:
+        return ProviderModelsResult(models=[], error=str(exc))
+
+
+def cleanup_empty_conversations(db: Session, older_than_minutes: int = 30) -> int:
+    """Deletes unpinned empty (0-message) conversations idle longer than ``older_than_minutes``."""
+    cutoff = datetime.now(timezone.utc) - timedelta(minutes=older_than_minutes)
+    candidates = (
+        db.query(Conversation)
+        .filter(Conversation.is_pinned.is_(False), Conversation.updated_at < cutoff)
+        .all()
+    )
+    removed = 0
+    for c in candidates:
+        count = db.query(Message).filter(Message.conversation_id == c.id).count()
+        if count == 0:
+            db.delete(c)
+            removed += 1
+    if removed:
+        db.commit()
+    return removed
+
+
+def _serialize_conversation(db: Session, c: Conversation) -> ConversationOut:
+    sname = db.query(Subject.name).filter(Subject.id == c.subject_id).scalar() if c.subject_id else None
+    unit_row = (
+        db.query(SyllabusUnit.unit_number, SyllabusUnit.title)
+        .filter(SyllabusUnit.id == c.unit_id)
+        .first()
+        if c.unit_id
+        else None
+    )
+    utitle = f"Unit {unit_row[0]}: {unit_row[1]}" if unit_row else None
+    ttitle = (
+        db.query(SyllabusTopic.title).filter(SyllabusTopic.id == c.topic_id).scalar()
+        if c.topic_id
+        else None
+    )
+    msg_count = db.query(Message).filter(Message.conversation_id == c.id).count()
+    return ConversationOut(
+        id=c.id,
+        title=c.title,
+        scope_type=c.scope_type,
+        subject_id=c.subject_id,
+        subject_name=sname,
+        unit_id=c.unit_id,
+        unit_title=utitle,
+        topic_id=c.topic_id,
+        topic_title=ttitle,
+        is_pinned=bool(c.is_pinned),
+        message_count=msg_count,
+        created_at=c.created_at,
+        updated_at=c.updated_at,
+    )
+
+
+def list_conversations(db: Session, subject_id: str | None = None) -> list[ConversationOut]:
+    cleanup_empty_conversations(db, older_than_minutes=30)
+    q = db.query(Conversation)
+    if subject_id:
+        q = q.filter(Conversation.subject_id == subject_id)
+    rows = q.order_by(desc(Conversation.is_pinned), desc(Conversation.updated_at)).all()
+    return [_serialize_conversation(db, c) for c in rows]
+
+
+def create_conversation(db: Session, payload: ConversationCreate) -> ConversationOut:
+    conv = Conversation(
+        title=payload.title,
+        scope_type=payload.scope_type,
+        subject_id=payload.subject_id,
+        unit_id=payload.unit_id,
+        topic_id=payload.topic_id,
+    )
+    db.add(conv)
+    db.flush()
+    log_activity(
+        db,
+        event_type="chat_started",
+        entity_type="conversation",
+        entity_id=conv.id,
+        subject_id=conv.subject_id,
+        title=f"Started study session: {conv.title}",
+    )
+    db.commit()
+    db.refresh(conv)
+    return _serialize_conversation(db, conv)
+
+
+def get_conversation_detail(db: Session, conversation_id: str) -> ConversationDetailOut:
+    conv = db.query(Conversation).filter(Conversation.id == conversation_id).first()
+    if not conv:
+        raise NotFoundError("Conversation", conversation_id)
+    base = _serialize_conversation(db, conv)
+    return ConversationDetailOut(
+        **base.model_dump(),
+        messages=[_serialize_message(m) for m in conv.messages],
+    )
+
+
+def update_conversation(
+    db: Session, conversation_id: str, payload: ConversationUpdate
+) -> ConversationOut:
+    conv = db.query(Conversation).filter(Conversation.id == conversation_id).first()
+    if not conv:
+        raise NotFoundError("Conversation", conversation_id)
+    for k, v in payload.model_dump(exclude_unset=True).items():
+        setattr(conv, k, v)
+    db.commit()
+    db.refresh(conv)
+    return _serialize_conversation(db, conv)
+
+
+def delete_conversation(db: Session, conversation_id: str) -> None:
+    conv = db.query(Conversation).filter(Conversation.id == conversation_id).first()
+    if not conv:
+        raise NotFoundError("Conversation", conversation_id)
+    db.delete(conv)
+    db.commit()
+
+
+def _sse_event(event: str, data: dict[str, Any]) -> str:
+    return f"event: {event}\ndata: {json.dumps(data, default=str)}\n\n"
+
+
+_FOLLOWUP_TOKENS = {
+    "it", "this", "that", "these", "those", "them", "more", "again", "same",
+    "above", "next", "example", "examples", "harder", "simpler", "easier",
+    "step", "steps", "why", "how", "explain", "elaborate", "continue",
+}
+
+
+def _build_contextual_retrieval_query(
+    db: Session,
+    *,
+    conversation_id: str,
+    exclude_message_id: str,
+    user_text: str,
+) -> str:
+    """Zero-cost local follow-up query enrichment (avoids an extra +6-14s LLM hop).
+
+    Standalone questions search directly. Only short/ambiguous follow-ups referencing
+    earlier turns (e.g. "give one more example of it") pull context from the previous
+    user prompt so hybrid search still retrieves the right notes in ~0ms.
+    """
+    cleaned = (user_text or "").strip()
+    if not cleaned:
+        return cleaned
+    words = [w.strip(".,?!:;()[]\"'").lower() for w in cleaned.split() if w.strip()]
+    is_followup = (len(words) <= 6 and any(w in _FOLLOWUP_TOKENS for w in words)) or len(words) <= 3
+    if not is_followup:
+        return cleaned
+
+    prev_user = (
+        db.query(Message.content)
+        .filter(
+            Message.conversation_id == conversation_id,
+            Message.role == "user",
+            Message.id != exclude_message_id,
+        )
+        .order_by(desc(Message.created_at))
+        .first()
+    )
+    if not prev_user or not prev_user[0]:
+        return cleaned
+    prev_snippet = prev_user[0].strip().splitlines()[0][:180]
+    if not prev_snippet or prev_snippet.lower() in cleaned.lower():
+        return cleaned
+    return f"{prev_snippet} {cleaned}"
+
+
+def _detect_syllabus_gap(
+    db: Session,
+    *,
+    subject_id: str | None,
+    unit_id: str | None,
+    topic_id: str | None,
+    user_text: str,
+) -> dict[str, str | None] | None:
+    """Checks whether the student's question refers to a syllabus topic in the active subject."""
+    if not subject_id:
+        return None
+    from app.database.fts import extract_query_terms
+
+    if topic_id:
+        t = db.query(SyllabusTopic).filter(SyllabusTopic.id == topic_id).first()
+        if t:
+            u = db.query(SyllabusUnit).filter(SyllabusUnit.id == t.unit_id).first()
+            s_name = db.query(Subject.name).filter(Subject.id == subject_id).scalar()
+            return {
+                "topic_id": t.id,
+                "topic_title": t.title,
+                "unit_id": u.id if u else None,
+                "unit_title": f"Unit {u.unit_number}: {u.title}" if u else None,
+                "subject_name": s_name,
+            }
+
+    q_terms = {term.lower() for term in extract_query_terms(user_text)}
+    if not q_terms:
+        return None
+    q_low = user_text.strip().lower()
+
+    topic_query = db.query(SyllabusTopic, SyllabusUnit).join(
+        SyllabusUnit, SyllabusUnit.id == SyllabusTopic.unit_id
+    ).filter(SyllabusTopic.subject_id == subject_id)
+    if unit_id:
+        topic_query = topic_query.filter(SyllabusTopic.unit_id == unit_id)
+
+    best_match: tuple[float, SyllabusTopic, SyllabusUnit] | None = None
+    for topic, unit in topic_query.all():
+        title_low = topic.title.strip().lower()
+        t_terms = {term.lower() for term in extract_query_terms(topic.title)}
+        if not t_terms:
+            continue
+        if title_low in q_low:
+            score = 1.0
+        else:
+            overlap = len(q_terms & t_terms)
+            score = overlap / len(t_terms)
+        if score >= 0.5 and (best_match is None or score > best_match[0]):
+            best_match = (score, topic, unit)
+
+    if best_match is None:
+        return None
+    _, t, u = best_match
+    s_name = db.query(Subject.name).filter(Subject.id == subject_id).scalar()
+    return {
+        "topic_id": t.id,
+        "topic_title": t.title,
+        "unit_id": u.id,
+        "unit_title": f"Unit {u.unit_number}: {u.title}",
+        "subject_name": s_name,
+    }
+
+
+async def stream_conversation_turn(
+    db: Session,
+    *,
+    conversation_id: str,
+    user_text: str,
+    attachments: list[tuple[str, str | None, bytes]] | None,
+    settings: Settings,
+    vector_store: QdrantLocalAdapter,
+    secret_store: SecretStore,
+    is_regenerate: bool = False,
+    reasoning_mode: str = "fast",
+    allow_general_knowledge: bool = False,
+    use_web_search: bool = False,
+) -> AsyncIterator[str]:
+    """Runs hybrid RAG retrieval + streams OpenAI-compatible completion tokens as SSE."""
+    t_turn_start = time.monotonic()
+    conv = db.query(Conversation).filter(Conversation.id == conversation_id).first()
+    if not conv:
+        yield _sse_event("error", {"message": "Conversation not found."})
+        return
+
+    saved_attachments: list[MessageAttachment] = []
+    if is_regenerate or allow_general_knowledge:
+        # Remove any pending syllabus-gap prompt card when user answers "Yes, teach it"
+        if allow_general_knowledge and not is_regenerate:
+            last_gap = (
+                db.query(Message)
+                .filter(
+                    Message.conversation_id == conv.id,
+                    Message.role == "assistant",
+                    Message.error_message == "syllabus_gap_pending",
+                )
+                .order_by(desc(Message.created_at))
+                .first()
+            )
+            if last_gap is not None:
+                db.delete(last_gap)
+                db.commit()
+                last_user = (
+                    db.query(Message)
+                    .filter(Message.conversation_id == conv.id, Message.role == "user")
+                    .order_by(desc(Message.created_at))
+                    .first()
+                )
+                if last_user is not None:
+                    user_msg = last_user
+                    user_text = user_text.strip() or last_user.content
+                    saved_attachments = list(last_user.attachments)
+                else:
+                    user_msg = Message(conversation_id=conv.id, role="user", content=user_text.strip() or "(Question)")
+                    db.add(user_msg)
+                    db.commit()
+                    db.refresh(user_msg)
+            else:
+                user_msg = Message(conversation_id=conv.id, role="user", content=user_text.strip() or "(Question)")
+                db.add(user_msg)
+                db.commit()
+                db.refresh(user_msg)
+        else:
+            last_user = (
+                db.query(Message)
+                .filter(Message.conversation_id == conv.id, Message.role == "user")
+                .order_by(desc(Message.created_at))
+                .first()
+            )
+            if not last_user:
+                yield _sse_event("error", {"message": "No previous prompt to regenerate."})
+                return
+            # Remove trailing assistant message(s) after the last user message
+            db.query(Message).filter(
+                Message.conversation_id == conv.id,
+                Message.role == "assistant",
+                Message.created_at >= last_user.created_at,
+            ).delete()
+            db.commit()
+            user_msg = last_user
+            user_text = last_user.content
+            saved_attachments = list(last_user.attachments)
+    else:
+        if not user_text.strip() and not attachments:
+            yield _sse_event("error", {"message": "Please enter a question or attach a file."})
+            return
+        user_msg = Message(
+            conversation_id=conv.id,
+            role="user",
+            content=user_text.strip() or "(See attached material)",
+        )
+        db.add(user_msg)
+        db.flush()
+
+        # Auto-title new conversations from the first user prompt
+        if conv.title in ("New Study Session", "New conversation"):
+            snippet = (user_text.strip() or "Attachment study").splitlines()[0][:64]
+            conv.title = snippet + ("…" if len(user_text.strip()) > 64 else "")
+
+        if attachments:
+            attach_dir = settings.uploads_dir / "chat_attachments" / conv.id
+            attach_dir.mkdir(parents=True, exist_ok=True)
+            for raw_filename, declared_mime, content in attachments:
+                safe_name, ext, mime_type, _ = validate_upload(
+                    raw_filename or "attachment",
+                    content,
+                    min(settings.max_upload_bytes, 25 * 1024 * 1024),
+                    declared_mime=declared_mime,
+                )
+                dest = attach_dir / f"{user_msg.id}_{safe_name}"
+                dest.write_bytes(content)
+                rel = dest.relative_to(settings.data_dir).as_posix()
+                is_img = ext in IMAGE_EXTENSIONS
+                extracted_text: str | None = None
+                if not is_img:
+                    try:
+                        parsed = parse_document(
+                            file_path=dest,
+                            file_ext=ext,
+                            document_id=f"attach_{user_msg.id}",
+                            data_dir=settings.data_dir,
+                            assets_dir=settings.extracted_assets_dir,
+                            ocr_provider=get_ocr_provider(settings.ocr_engine),
+                        )
+                        extracted_text = "\n\n".join(
+                            p.text_content for p in parsed.pages if p.text_content
+                        )[:12000]
+                    except Exception as exc:
+                        logger.warning("Attachment extraction failed for %s: %s", safe_name, exc)
+                att = MessageAttachment(
+                    message_id=user_msg.id,
+                    filename=safe_name,
+                    mime_type=mime_type,
+                    stored_path=rel,
+                    extracted_text=extracted_text,
+                    is_image=is_img,
+                )
+                db.add(att)
+                saved_attachments.append(att)
+
+        conv.updated_at = datetime.now(timezone.utc)
+        db.commit()
+        db.refresh(user_msg)
+
+    # Determine retrieval scope
+    scope_subject_id = conv.subject_id if conv.scope_type in ("subject", "unit", "topic") else None
+    scope_unit_id = conv.unit_id if conv.scope_type in ("unit", "topic") else None
+    scope_topic_id = conv.topic_id if conv.scope_type == "topic" else None
+    subject_name = (
+        db.query(Subject.name).filter(Subject.id == conv.subject_id).scalar()
+        if conv.subject_id
+        else None
+    )
+    unit_row = (
+        db.query(SyllabusUnit.unit_number, SyllabusUnit.title)
+        .filter(SyllabusUnit.id == conv.unit_id)
+        .first()
+        if conv.unit_id
+        else None
+    )
+    unit_title = f"Unit {unit_row[0]}: {unit_row[1]}" if unit_row else None
+    topic_title = (
+        db.query(SyllabusTopic.title).filter(SyllabusTopic.id == conv.topic_id).scalar()
+        if conv.topic_id
+        else None
+    )
+
+    t_retrieval_start = time.monotonic()
+    retrieval_query = _build_contextual_retrieval_query(
+        db,
+        conversation_id=conv.id,
+        exclude_message_id=user_msg.id,
+        user_text=user_text,
+    )
+    cache_dir = settings.indexes_dir / "models" / "fastembed"
+    chunks, retrieval_info = await hybrid_retrieve(
+        db,
+        vector_store=vector_store,
+        secret_store=secret_store,
+        query=retrieval_query,
+        mode="hybrid",
+        top_k=settings.rag_top_k,
+        subject_id=scope_subject_id,
+        unit_id=scope_unit_id,
+        topic_id=scope_topic_id,
+        fastembed_cache_dir=cache_dir,
+        min_relevance_score=settings.rag_min_relevance_score,
+    )
+    # Softly widen from topic → unit → subject so students still get relevant notes
+    if (not chunks or retrieval_info.low_confidence) and scope_topic_id and scope_unit_id:
+        chunks, retrieval_info = await hybrid_retrieve(
+            db,
+            vector_store=vector_store,
+            secret_store=secret_store,
+            query=retrieval_query,
+            mode="hybrid",
+            top_k=settings.rag_top_k,
+            subject_id=scope_subject_id,
+            unit_id=scope_unit_id,
+            fastembed_cache_dir=cache_dir,
+            min_relevance_score=settings.rag_min_relevance_score,
+        )
+    if (not chunks or retrieval_info.low_confidence) and (scope_topic_id or scope_unit_id) and scope_subject_id:
+        chunks, retrieval_info = await hybrid_retrieve(
+            db,
+            vector_store=vector_store,
+            secret_store=secret_store,
+            query=retrieval_query,
+            mode="hybrid",
+            top_k=settings.rag_top_k,
+            subject_id=scope_subject_id,
+            fastembed_cache_dir=cache_dir,
+            min_relevance_score=settings.rag_min_relevance_score,
+        )
+
+    assembled = assemble_context(
+        chunks,
+        token_budget=settings.rag_context_token_budget,
+        low_confidence=retrieval_info.low_confidence,
+    )
+    retrieval_ms = int((time.monotonic() - t_retrieval_start) * 1000)
+
+    # Syllabus-Gap Ask-First flow: pause BEFORE calling the LLM if the question matches a syllabus
+    # topic that has no relevant notes in the uploaded library.
+    if (
+        not is_regenerate
+        and not allow_general_knowledge
+        and not saved_attachments
+        and assembled.insufficient_context
+    ):
+        gap = _detect_syllabus_gap(
+            db,
+            subject_id=conv.subject_id,
+            unit_id=conv.unit_id,
+            topic_id=conv.topic_id,
+            user_text=user_text,
+        )
+        if gap is not None:
+            gap_msg = Message(
+                conversation_id=conv.id,
+                role="assistant",
+                content=(
+                    f"**{gap['topic_title']}** is in your syllabus, but I didn't find notes for it in your uploaded library. "
+                    "Would you like me to teach it using AI knowledge and optional web search?"
+                ),
+                retrieval_mode="none",
+                retrieval_count=0,
+                insufficient_context=True,
+                error_message="syllabus_gap_pending",
+                duration_ms=int((time.monotonic() - t_turn_start) * 1000),
+            )
+            db.add(gap_msg)
+            conv.updated_at = datetime.now(timezone.utc)
+            db.commit()
+            db.refresh(gap_msg)
+            yield _sse_event(
+                "meta",
+                {
+                    "user_message": _serialize_message(user_msg).model_dump(mode="json"),
+                    "assistant_message_id": gap_msg.id,
+                    "conversation_title": conv.title,
+                    "retrieval_info": retrieval_info.model_dump(),
+                    "citations": [],
+                    "syllabus_gap": {**gap, "original_prompt": user_text},
+                },
+            )
+            yield _sse_event("done", {"assistant_message": _serialize_message(gap_msg).model_dump(mode="json")})
+            return
+
+    general = get_general_settings(db)
+    web_results = []
+    if allow_general_knowledge and (use_web_search or general.enable_web_search):
+        from app.rag.web_search import search_web_ddg
+
+        web_query = f"{subject_name} {user_text}".strip() if subject_name else user_text
+        web_results = await search_web_ddg(
+            web_query, limit=4, timeout_seconds=settings.web_search_timeout_seconds
+        )
+
+    assistant_msg = Message(
+        conversation_id=conv.id,
+        role="assistant",
+        content="",
+        retrieval_mode="web_ai" if web_results else ("ai_knowledge" if allow_general_knowledge and not assembled.selected_chunks else retrieval_info.mode_used),
+        retrieval_count=len(assembled.selected_chunks) + len(web_results),
+        insufficient_context=assembled.insufficient_context and not saved_attachments and not allow_general_knowledge,
+    )
+    db.add(assistant_msg)
+    db.flush()
+
+    citation_models: list[MessageCitation] = []
+    next_idx = 1
+    for ch in assembled.selected_chunks:
+        cit = MessageCitation(
+            message_id=assistant_msg.id,
+            citation_index=next_idx,
+            document_id=ch.document_id,
+            chunk_id=ch.chunk_id,
+            filename=ch.filename,
+            subject_name=ch.subject_name,
+            page_number=ch.page_number,
+            section_title=ch.section_title,
+            excerpt=ch.excerpt,
+            score=ch.score,
+            source_type=ch.source_type,
+        )
+        db.add(cit)
+        citation_models.append(cit)
+        next_idx += 1
+    for wr in web_results:
+        cit = MessageCitation(
+            message_id=assistant_msg.id,
+            citation_index=next_idx,
+            document_id=None,
+            chunk_id=None,
+            filename=wr.title,
+            subject_name="Web Search",
+            page_number=None,
+            section_title=wr.url,
+            excerpt=wr.snippet,
+            score=None,
+            source_type="web",
+        )
+        db.add(cit)
+        citation_models.append(cit)
+        next_idx += 1
+    db.commit()
+    db.refresh(assistant_msg)
+
+    image_atts = [a for a in saved_attachments if a.is_image]
+    chat_provider = get_active_chat_provider(db)
+    image_provider = get_active_image_provider(db) if image_atts else None
+    gen_provider = image_provider or chat_provider
+    gen_model = (
+        image_provider.image_model
+        if image_provider and image_provider.image_model
+        else (chat_provider.chat_model if chat_provider else None)
+    )
+    yield _sse_event(
+        "meta",
+        {
+            "user_message": _serialize_message(user_msg).model_dump(mode="json"),
+            "assistant_message_id": assistant_msg.id,
+            "conversation_title": conv.title,
+            "retrieval_info": retrieval_info.model_dump(),
+            "citations": [CitationOut.model_validate(c).model_dump(mode="json") for c in citation_models],
+            "provider_configured": gen_provider is not None,
+            "technical_info": {
+                "provider_name": gen_provider.name if gen_provider else "Unconfigured",
+                "model": gen_model or "None",
+                "slot": "image" if image_provider else "text",
+                "scope": topic_title or unit_title or subject_name or "Entire Library",
+                "candidates": retrieval_info.total_candidates,
+                "selected_chunks": len(assembled.selected_chunks),
+                "mode": retrieval_info.mode_used,
+                "retrieval_ms": retrieval_ms,
+                "reasoning_mode": "reasoning" if reasoning_mode == "reasoning" else "fast",
+            },
+        },
+    )
+
+    if gen_provider is None or not gen_model:
+        msg = (
+            "No AI chat/vision provider is configured yet. Open **Settings → AI Providers** to connect "
+            "OpenRouter, NVIDIA NIM, Gemini, OpenAI, Ollama, or any OpenAI-compatible API.\n\n"
+        )
+        if citation_models:
+            msg += (
+                f"However, your local knowledge engine retrieved **{len(citation_models)} relevant "
+                "source excerpt(s)** shown in the Sources panel."
+            )
+        assistant_msg.content = msg
+        assistant_msg.error_message = "ai_provider_not_configured"
+        assistant_msg.duration_ms = int((time.monotonic() - t_turn_start) * 1000)
+        db.commit()
+        db.refresh(assistant_msg)
+        yield _sse_event("delta", {"content": msg})
+        yield _sse_event("done", {"assistant_message": _serialize_message(assistant_msg).model_dump(mode="json")})
+        return
+
+    assistant_msg.model_used = gen_model
+    assistant_msg.provider_name = gen_provider.name
+    db.commit()
+
+    profile = get_learner_profile(db)
+    system_prompt = build_system_prompt(
+        base_prompt=general.base_system_prompt,
+        profile=profile,
+        subject_name=subject_name,
+        unit_title=unit_title,
+        topic_title=topic_title,
+        has_context=bool(assembled.selected_chunks),
+        insufficient_context=assembled.insufficient_context and not saved_attachments,
+        allow_general_knowledge=allow_general_knowledge,
+        web_sources_available=bool(web_results),
+    )
+
+    # Build bounded recent history (last 8 messages before this turn)
+    history = (
+        db.query(Message)
+        .filter(
+            Message.conversation_id == conv.id,
+            Message.id.notin_([user_msg.id, assistant_msg.id]),
+            Message.role.in_(["user", "assistant"]),
+            Message.content != "",
+        )
+        .order_by(desc(Message.created_at))
+        .limit(8)
+        .all()
+    )
+    history.reverse()
+
+    llm_messages: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}]
+    for h in history:
+        llm_messages.append({"role": h.role, "content": h.content})
+
+    # Compose current user prompt with delimited untrusted retrieved context & attachments
+    user_parts_text: list[str] = []
+    if assembled.formatted_context:
+        user_parts_text.append(
+            f"<retrieved_context>\n{assembled.formatted_context}\n</retrieved_context>\n"
+        )
+    if web_results:
+        offset = len(assembled.selected_chunks)
+        web_block = "\n\n".join(
+            f"Source [{offset + i}] | Web: {wr.title} ({wr.url})\n\"\"\"\n{wr.snippet}\n\"\"\""
+            for i, wr in enumerate(web_results, start=1)
+        )
+        user_parts_text.append(f"<web_sources>\n{web_block}\n</web_sources>\n")
+    for att in saved_attachments:
+        if att.extracted_text:
+            user_parts_text.append(
+                f"<attached_file name=\"{att.filename}\">\n{att.extracted_text}\n</attached_file>\n"
+            )
+    user_parts_text.append(f"Student question:\n{user_text}")
+    combined_prompt = "\n".join(user_parts_text)
+
+    image_atts = [a for a in saved_attachments if a.is_image]
+    if image_atts:
+        content_blocks: list[dict[str, Any]] = [{"type": "text", "text": combined_prompt}]
+        for img_att in image_atts:
+            img_path = settings.data_dir / img_att.stored_path
+            if img_path.exists():
+                b64 = base64.b64encode(img_path.read_bytes()).decode("ascii")
+                content_blocks.append(
+                    {
+                        "type": "image_url",
+                        "image_url": {"url": f"data:{img_att.mime_type};base64,{b64}"},
+                    }
+                )
+        llm_messages.append({"role": "user", "content": content_blocks})
+    else:
+        llm_messages.append({"role": "user", "content": combined_prompt})
+
+    api_key = secret_store.decrypt(gen_provider.encrypted_api_key)
+    accumulated: list[str] = []
+    safe_reasoning_effort = "none" if reasoning_mode != "reasoning" else None
+    try:
+        async for delta in stream_chat_completion(
+            base_url=gen_provider.base_url,
+            api_key=api_key,
+            provider_type=gen_provider.provider_type,
+            model=gen_model,
+            messages=llm_messages,
+            temperature=gen_provider.temperature,
+            max_tokens=gen_provider.max_tokens if gen_provider.max_tokens and gen_provider.max_tokens > 0 else None,
+            timeout_seconds=max(gen_provider.timeout_seconds, 180),
+            reasoning_effort=safe_reasoning_effort,
+        ):
+            accumulated.append(delta)
+            yield _sse_event("delta", {"content": delta})
+    except AIProviderError as exc:
+        err_text = str(exc)
+        assistant_msg.content = "".join(accumulated)
+        assistant_msg.error_message = err_text
+        assistant_msg.duration_ms = int((time.monotonic() - t_turn_start) * 1000)
+        db.commit()
+        db.refresh(assistant_msg)
+        yield _sse_event("error", {"message": err_text})
+        yield _sse_event("done", {"assistant_message": _serialize_message(assistant_msg).model_dump(mode="json")})
+        return
+    except Exception as exc:
+        err_text = f"Unexpected streaming error: {exc}"
+        logger.exception("Chat streaming error: %s", exc)
+        assistant_msg.content = "".join(accumulated)
+        assistant_msg.error_message = err_text
+        assistant_msg.duration_ms = int((time.monotonic() - t_turn_start) * 1000)
+        db.commit()
+        db.refresh(assistant_msg)
+        yield _sse_event("error", {"message": err_text})
+        yield _sse_event("done", {"assistant_message": _serialize_message(assistant_msg).model_dump(mode="json")})
+        return
+
+    assistant_msg.content = "".join(accumulated).strip()
+    assistant_msg.duration_ms = int((time.monotonic() - t_turn_start) * 1000)
+    conv.updated_at = datetime.now(timezone.utc)
+    db.commit()
+    db.refresh(assistant_msg)
+    yield _sse_event("done", {"assistant_message": _serialize_message(assistant_msg).model_dump(mode="json")})

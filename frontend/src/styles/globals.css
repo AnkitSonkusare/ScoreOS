@@ -1,0 +1,345 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+@import "katex/dist/katex.min.css";
+@import "highlight.js/styles/github-dark-dimmed.css";
+@import "./tokens.css";
+
+@layer base {
+  * {
+    border-color: var(--border-subtle);
+  }
+
+  select {
+    -webkit-appearance: none !important;
+    -moz-appearance: none !important;
+    appearance: none !important;
+    background-image: none !important;
+  }
+  select::-ms-expand {
+    display: none;
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+
+  body {
+    font-family: var(--font-sans);
+    background-color: var(--bg-canvas);
+    background-image:
+      var(--bg-canvas-mesh),
+      radial-gradient(var(--bg-canvas-dot) 1px, transparent 1px);
+    background-size: 100% 100%, 100% 100%, 100% 100%, 26px 26px;
+    background-attachment: fixed;
+    color: var(--text-primary);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    overflow: hidden;
+  }
+
+  h1,
+  h2,
+  h3,
+  h4 {
+    font-family: var(--font-display);
+    letter-spacing: -0.025em;
+  }
+
+  code,
+  pre,
+  kbd {
+    font-family: var(--font-mono);
+  }
+
+  ::-webkit-scrollbar {
+    width: 7px;
+    height: 7px;
+  }
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: var(--border-default);
+    border-radius: 9999px;
+    border: 2px solid transparent;
+    background-clip: padding-box;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: var(--border-strong);
+    border: 2px solid transparent;
+    background-clip: padding-box;
+  }
+}
+
+@layer components {
+  .font-editorial {
+    font-family: var(--font-serif);
+    font-weight: 400;
+    letter-spacing: -0.015em;
+  }
+
+  /* ================= LIQUID GLASS MATERIAL ================= */
+  .liquid-glass {
+    position: relative;
+    background: var(--glass-bg);
+    backdrop-filter: blur(28px) saturate(190%) brightness(1.04);
+    -webkit-backdrop-filter: blur(28px) saturate(190%) brightness(1.04);
+    box-shadow: var(--glass-shadow);
+  }
+
+  .liquid-glass::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    padding: 1px;
+    background: var(--glass-rim);
+    -webkit-mask:
+      linear-gradient(#fff 0 0) content-box,
+      linear-gradient(#fff 0 0);
+    -webkit-mask-composite: xor;
+    mask-composite: exclude;
+    pointer-events: none;
+  }
+
+  .liquid-active-pill {
+    background: var(--glass-pill-active);
+    box-shadow:
+      0 2px 8px -2px rgba(15, 23, 42, 0.14),
+      inset 0 1px 0 rgba(255, 255, 255, 0.85),
+      inset 0 0 0 1px rgba(255, 255, 255, 0.35);
+  }
+  .dark .liquid-active-pill {
+    box-shadow:
+      0 4px 12px -2px rgba(0, 0, 0, 0.5),
+      inset 0 1px 0 rgba(255, 255, 255, 0.32),
+      inset 0 0 0 1px rgba(147, 197, 253, 0.22);
+  }
+
+  /* Surface Primitives */
+  .surface-panel {
+    background-color: var(--surface-panel);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    border: 1px solid var(--border-subtle);
+    box-shadow: var(--shadow-sm);
+  }
+
+  .surface-elevated {
+    background-color: var(--surface-elevated);
+    border: 1px solid var(--border-default);
+    box-shadow: var(--shadow-md);
+  }
+
+  .surface-inset {
+    background-color: var(--surface-inset);
+    box-shadow: var(--shadow-inset);
+  }
+
+  .card-interactive {
+    background-color: var(--surface-panel);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    border: 1px solid var(--border-subtle);
+    box-shadow: var(--shadow-sm);
+    transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
+      box-shadow 220ms cubic-bezier(0.22, 1, 0.36, 1),
+      border-color 180ms ease;
+  }
+
+  .card-interactive:hover {
+    border-color: var(--border-default);
+    box-shadow: var(--shadow-md);
+    transform: translateY(-2px);
+  }
+
+  .card-interactive:active {
+    transform: translateY(0px);
+    box-shadow: var(--shadow-xs);
+  }
+
+  .studio-grid-bg {
+    background-image:
+      linear-gradient(to right, var(--border-subtle) 1px, transparent 1px),
+      linear-gradient(to bottom, var(--border-subtle) 1px, transparent 1px);
+    background-size: 36px 36px;
+    mask-image: radial-gradient(ellipse 80% 78% at 50% 42%, black 30%, transparent 100%);
+    -webkit-mask-image: radial-gradient(ellipse 80% 78% at 50% 42%, black 30%, transparent 100%);
+  }
+
+  .keycap {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-family: var(--font-mono);
+    font-size: 9.5px;
+    line-height: 1;
+    padding: 3px 6px;
+    border-radius: 5px;
+    background-color: var(--surface-elevated);
+    border: 1px solid var(--border-default);
+    box-shadow: 0 1px 0 var(--border-subtle), inset 0 1px 0 rgba(255, 255, 255, 0.5);
+    color: var(--text-tertiary);
+  }
+  .dark .keycap {
+    box-shadow: 0 1px 0 rgba(0, 0, 0, 0.6), inset 0 1px 0 rgba(255, 255, 255, 0.1);
+  }
+
+  .status-led {
+    position: relative;
+    display: inline-flex;
+    height: 7px;
+    width: 7px;
+    border-radius: 9999px;
+  }
+  .status-led-online {
+    background: #22c55e;
+    box-shadow: 0 0 0 2px rgba(34, 197, 94, 0.2), 0 0 9px rgba(34, 197, 94, 0.6);
+  }
+  .status-led-idle {
+    background: #f59e0b;
+    box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.2), 0 0 8px rgba(245, 158, 11, 0.45);
+  }
+  .status-led-off {
+    background: var(--text-tertiary);
+    opacity: 0.45;
+  }
+
+  .dock-tooltip {
+    background: var(--glass-bg);
+    backdrop-filter: blur(22px) saturate(180%);
+    -webkit-backdrop-filter: blur(22px) saturate(180%);
+    border: 1px solid var(--border-default);
+    box-shadow: var(--shadow-md);
+    color: var(--text-primary);
+  }
+}
+
+/* Editorial Markdown & Study Prose */
+.scoreos-prose {
+  font-size: 0.9375rem;
+  line-height: 1.72;
+  color: var(--text-primary);
+}
+.scoreos-prose > * + * {
+  margin-top: 0.85em;
+}
+.scoreos-prose h1,
+.scoreos-prose h2,
+.scoreos-prose h3 {
+  font-family: var(--font-display);
+  font-weight: 600;
+  color: var(--text-primary);
+  margin-top: 1.25em;
+  margin-bottom: 0.4em;
+}
+.scoreos-prose h1 { font-size: 1.3rem; }
+.scoreos-prose h2 { font-size: 1.12rem; }
+.scoreos-prose h3 { font-size: 0.98rem; }
+.scoreos-prose ul {
+  list-style: disc;
+  padding-left: 1.35rem;
+}
+.scoreos-prose ol {
+  list-style: decimal;
+  padding-left: 1.35rem;
+}
+.scoreos-prose li + li {
+  margin-top: 0.3em;
+}
+.scoreos-prose p code,
+.scoreos-prose li code,
+.scoreos-prose td code {
+  background: var(--surface-inset);
+  border: 1px solid var(--border-subtle);
+  padding: 0.12em 0.4em;
+  border-radius: 5px;
+  font-size: 0.84em;
+}
+.scoreos-prose pre {
+  background: #0d121c;
+  color: #e6edf3;
+  border-radius: 12px;
+  padding: 14px 16px;
+  overflow-x: auto;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  font-size: 0.84rem;
+  line-height: 1.55;
+}
+.scoreos-prose table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.875rem;
+  margin: 0.9em 0;
+  border: 1px solid var(--border-default);
+  border-radius: 10px;
+  overflow: hidden;
+}
+.scoreos-prose th {
+  background: var(--surface-subtle);
+  text-align: left;
+  font-weight: 600;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border-default);
+}
+.scoreos-prose td {
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+.scoreos-prose tr:last-child td {
+  border-bottom: none;
+}
+.scoreos-prose blockquote {
+  border-left: 2.5px solid var(--accent-primary);
+  padding: 6px 14px;
+  color: var(--text-secondary);
+  background: var(--accent-primary-soft);
+  border-radius: 0 8px 8px 0;
+}
+.scoreos-prose .katex-display {
+  overflow-x: auto;
+  padding: 10px 0;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent-primary-ring);
+  outline-offset: 2px;
+}
+
+/* Prevent double rectangular focus boxes inside composite pill inputs & search bars */
+input.no-focus-ring:focus,
+input.no-focus-ring:focus-visible,
+textarea.no-focus-ring:focus,
+textarea.no-focus-ring:focus-visible,
+.no-focus-ring:focus-visible {
+  outline: none !important;
+  box-shadow: none !important;
+}
+
+.theme-switching *,
+.theme-switching *::before,
+.theme-switching *::after {
+  transition: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

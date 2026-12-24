@@ -1,0 +1,37 @@
+# Dependencies
+node_modules/
+frontend/dist/
+backend/.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Local user data, secrets, databases, and uploaded documents
+data/uploads/*
+data/processed/*
+data/extracted_assets/*
+data/indexes/*
+data/generated/*
+data/backups/*
+data/database/*
+data/config/*
+!data/**/.gitkeep
+
+# Environment files
+.env
+.env.local
+frontend/.env
+frontend/.env.local
+backend/.env
+
+# OS & editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.log
+
+prd.md
