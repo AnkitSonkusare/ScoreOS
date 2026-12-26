@@ -191,37 +191,17 @@ export function LibraryPage() {
   };
 
   const reprocessMut = useMutation({
-    mutationFn: ({
-      id,
-      embedOnly,
-      visionOcr,
-      ocrOnly,
-    }: {
-      id: string;
-      embedOnly?: boolean;
-      visionOcr?: boolean;
-      ocrOnly?: boolean;
-    }) => {
-      const q = ocrOnly
-        ? "?ocr_only=true"
-        : embedOnly
-        ? "?embed_only=true"
-        : visionOcr
-        ? "?vision_ocr=true"
-        : "";
+    mutationFn: ({ id, embedOnly }: { id: string; embedOnly?: boolean }) => {
+      const q = embedOnly ? "?embed_only=true" : "";
       return api.post(`/documents/${id}/reprocess${q}`);
     },
     onSuccess: (_d, vars) => {
       queryClient.invalidateQueries({ queryKey: ["documents"] });
       queryClient.invalidateQueries({ queryKey: ["dashboard"] });
       pushToast({
-        title: vars.ocrOnly
-          ? "Vision-only reading queued (skipping chunking & embeddings)"
-          : vars.visionOcr
-          ? "Vision indexing queued (page-by-page, no OCR fallback)"
-          : vars.embedOnly
+        title: vars.embedOnly
           ? "Vector embedding queued"
-          : "Reprocessing queued (page-by-page Vision model)",
+          : "Reprocessing queued (Vision AI with text fallback)",
         variant: "info",
       });
     },
@@ -862,18 +842,16 @@ export function LibraryPage() {
                   <ProcessingStatusBadge status={selectedDoc.status} />
                   {selectedDoc.embedding_status === "completed" ? (
                     <Badge tone="teal">Vectors Indexed</Badge>
-                  ) : selectedDoc.embedding_status === "skipped_ocr_only" ? (
-                    <Badge tone="accent">Vision Only (no index)</Badge>
                   ) : selectedDoc.embedding_status === "skipped_no_provider" ? (
                     <Badge tone="neutral">FTS5 Keyword Only</Badge>
                   ) : selectedDoc.embedding_status === "failed" ? (
                     <Badge tone="warning">Embedding Failed</Badge>
                   ) : null}
-                  {selectedDoc.ocr_used && (
+                  {selectedDoc.vision_used && (
                     <Badge tone="accent">
-                      {selectedDoc.ocr_engine?.startsWith("vision:")
-                        ? `Vision: ${selectedDoc.ocr_engine.slice(7)}`
-                        : `Vision: ${selectedDoc.ocr_engine || "enabled"}`}
+                      {selectedDoc.vision_engine?.startsWith("vision:")
+                        ? `Vision: ${selectedDoc.vision_engine.slice(7)}`
+                        : `Vision: ${selectedDoc.vision_engine || "enabled"}`}
                     </Badge>
                   )}
                 </div>
@@ -1067,19 +1045,23 @@ export function LibraryPage() {
                       ? pg.text_content.trim().split(/\s+/).length
                       : 0;
                     const methodTone =
-                      pg.extraction_method === "vision" || pg.extraction_method === "vision_ocr"
+                      pg.extraction_method === "vision"
                         ? "accent"
-                        : pg.extraction_method === "ocr"
+                        : pg.extraction_method === "vision_pending"
                         ? "warning"
                         : "neutral";
                     const methodLabel =
-                      pg.extraction_method === "vision" || pg.extraction_method === "vision_ocr"
+                      pg.extraction_method === "vision"
                         ? "Vision"
                         : pg.extraction_method === "vision_pending"
-                        ? "Vision Pending"
-                        : pg.extraction_method === "ocr"
-                        ? "OCR"
-                        : pg.extraction_method;
+                        ? "Vision Needed"
+                        : pg.extraction_method === "pdf_text"
+                        ? "PDF Text"
+                        : pg.extraction_method === "plain_text"
+                        ? "Text"
+                        : pg.extraction_method === "spreadsheet"
+                        ? "Table"
+                        : pg.extraction_method.toUpperCase();
 
                     return (
                       <div
@@ -1106,9 +1088,9 @@ export function LibraryPage() {
                             )}
                           </div>
                           <div className="flex items-center gap-1.5 text-[11px] text-[var(--text-tertiary)]">
-                            {pg.ocr_confidence != null && (
-                              <Badge tone={pg.ocr_confidence >= 0.75 ? "success" : "warning"}>
-                                {Math.round(pg.ocr_confidence * 100)}% conf
+                            {pg.confidence != null && (
+                              <Badge tone={pg.confidence >= 0.75 ? "success" : "warning"}>
+                                {Math.round(pg.confidence * 100)}% conf
                               </Badge>
                             )}
                             {pg.has_tables && <Badge tone="teal">Table</Badge>}
@@ -1160,7 +1142,7 @@ export function LibraryPage() {
                           <div className="min-w-0 max-h-[420px] overflow-y-auto rounded-[10px] border border-[var(--border-subtle)] bg-[var(--surface-panel)]/55 p-4">
                             {!pg.text_content ? (
                               <p className="text-[12.5px] italic text-[var(--text-tertiary)]">
-                                No text extracted from this page yet. Check any warning banner above or re-run Vision Only.
+                                No text extracted from this page yet. Check any warning banner above or click Reprocess.
                               </p>
                             ) : renderMode === "raw" ? (
                               <pre className="whitespace-pre-wrap break-words font-mono text-[12px] leading-relaxed text-[var(--text-secondary)]">
@@ -1222,9 +1204,7 @@ export function LibraryPage() {
                       No chunks built yet
                     </p>
                     <p className="text-[12px] text-[var(--text-secondary)] max-w-md mx-auto">
-                      {selectedDoc.embedding_status === "skipped_ocr_only"
-                        ? "This document has extracted pages without chunks yet. Click Reprocess to build searchable chunks & embeddings."
-                        : "Click Reprocess to split extracted pages into searchable study chunks."}
+                      Click Reprocess to split extracted pages into searchable study chunks.
                     </p>
                     <Button
                       variant="primary"

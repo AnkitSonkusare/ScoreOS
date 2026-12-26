@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.core.secrets import SecretStore
 from app.database.fts import delete_document_fts, ensure_fts_table, insert_chunk_fts_rows
+from app.document_processing.chunking.sanitizer import count_clean_words, is_meaningful_chunk
 from app.document_processing.chunking.semantic_chunker import ChunkDraft
 from app.document_processing.parsers.base import ParsedDocument
 from app.models.academic import Subject
@@ -126,7 +127,7 @@ def replace_extracted_content(
     insert_chunk_fts_rows(db, fts_rows)
 
     doc.page_count = parsed.page_count
-    doc.word_count = parsed.word_count
+    doc.word_count = sum(count_clean_words(p.text_content or "") for p in parsed.pages)
     doc.chunk_count = len(created_chunks)
     doc.asset_count = len(parsed.assets)
     doc.ocr_used = parsed.ocr_used
@@ -138,70 +139,6 @@ def replace_extracted_content(
     return created_chunks
 
 
-def replace_extracted_pages_only(
-    db: Session,
-    doc: Document,
-    parsed: ParsedDocument,
-    *,
-    vector_store: QdrantLocalAdapter,
-) -> None:
-    """Stores OCR/extracted pages & previews only, clearing stale chunks/FTS5/vectors.
-
-    Used when uploading or reprocessing in OCR-only testing mode (skips chunking & embeddings).
-    """
-    ensure_fts_table(db)
-    vector_store.delete_document_points(doc.id)
-    delete_document_fts(db, doc.id)
-
-    db.query(DocumentPage).filter(DocumentPage.document_id == doc.id).delete()
-    db.query(DocumentAsset).filter(DocumentAsset.document_id == doc.id).delete()
-    db.query(DocumentChunk).filter(DocumentChunk.document_id == doc.id).delete()
-    db.flush()
-
-    for p in parsed.pages:
-        db.add(
-            DocumentPage(
-                document_id=doc.id,
-                page_number=p.page_number,
-                text_content=p.text_content,
-                tables_json=json.dumps(p.tables),
-                preview_path=p.preview_relative_path,
-                extraction_method=p.extraction_method,
-                ocr_confidence=p.ocr_confidence,
-                has_images=p.has_images,
-                has_tables=p.has_tables,
-                duration_ms=p.duration_ms,
-                error_message=p.error_message,
-            )
-        )
-
-    for a in parsed.assets:
-        db.add(
-            DocumentAsset(
-                document_id=doc.id,
-                page_number=a.page_number,
-                asset_type=a.asset_type,
-                file_path=a.relative_path,
-                mime_type=a.mime_type,
-                width=a.width,
-                height=a.height,
-                caption=a.caption,
-            )
-        )
-
-    doc.page_count = parsed.page_count
-    doc.word_count = parsed.word_count
-    doc.chunk_count = 0
-    doc.asset_count = len(parsed.assets)
-    doc.ocr_used = parsed.ocr_used
-    doc.ocr_engine = parsed.ocr_engine
-    doc.embedding_status = "skipped_ocr_only"
-    doc.warnings_json = json.dumps(parsed.warnings)
-    doc.metadata_json = json.dumps(parsed.metadata)
-    doc.processed_at = datetime.now(timezone.utc)
-    db.commit()
-
-
 async def embed_document_chunks(
     db: Session,
     doc: Document,
@@ -211,16 +148,20 @@ async def embed_document_chunks(
     fastembed_cache_dir: Path | None = None,
     allow_local_fallback: bool = True,
 ) -> tuple[str, str | None]:
-    """Generates embeddings for a document's chunks if an embedding provider is configured.
+    """Generates embeddings for clean, meaningful chunks if an embedding provider is configured.
 
     Never fabricates embeddings: returns ``skipped_no_provider`` clearly if unconfigured.
     """
-    chunks = (
+    raw_chunks = (
         db.query(DocumentChunk)
         .filter(DocumentChunk.document_id == doc.id)
         .order_by(DocumentChunk.chunk_index)
         .all()
     )
+    chunks = [c for c in raw_chunks if is_meaningful_chunk(c.content, min_chars=12)]
+    skipped_junk = len(raw_chunks) - len(chunks)
+    if skipped_junk > 0:
+        logger.info("Embedding hygiene skipped %d low-signal/empty chunk(s) for doc %s", skipped_junk, doc.id)
     if not chunks:
         doc.embedding_status = "skipped_no_provider"
         db.commit()
@@ -291,11 +232,59 @@ async def embed_document_chunks(
                     model=emb_provider.embedding_model,
                     texts=texts_to_embed,
                     timeout_seconds=emb_provider.timeout_seconds,
+                    batch_size=32,
                 )
         except EmbeddingError as exc:
             logger.warning("Embedding failed for doc %s: %s", doc.id, exc)
+            # 1. Try user-configured Embeddings fallback provider first
+            from app.models.system import AppSetting
+
+            emb = None
+            fb_row = db.query(AppSetting).filter(AppSetting.key == "provider_fallbacks").first()
+            if fb_row:
+                try:
+                    fb_id = (json.loads(fb_row.value_json) or {}).get("embedding_provider_id")
+                    if fb_id and fb_id != emb_provider.id:
+                        fb_p = (
+                            db.query(AIProviderConfig)
+                            .filter(
+                                AIProviderConfig.id == fb_id,
+                                AIProviderConfig.is_enabled.is_(True),
+                                AIProviderConfig.embedding_model.isnot(None),
+                            )
+                            .first()
+                        )
+                        if fb_p and fb_p.embedding_model:
+                            if fb_p.provider_type == "local_fastembed":
+                                import asyncio
+
+                                emb = await asyncio.to_thread(
+                                    embed_texts_local,
+                                    texts_to_embed,
+                                    model=fb_p.embedding_model or DEFAULT_LOCAL_EMBEDDING_MODEL,
+                                    cache_dir=cache_dir,
+                                    input_type="passage",
+                                )
+                            else:
+                                fb_key = secret_store.decrypt(fb_p.encrypted_api_key)
+                                emb = await embed_texts(
+                                    base_url=fb_p.base_url,
+                                    api_key=fb_key,
+                                    model=fb_p.embedding_model,
+                                    texts=texts_to_embed,
+                                    timeout_seconds=fb_p.timeout_seconds,
+                                    batch_size=32,
+                                )
+                            fallback_note = (
+                                f"Primary embeddings failed ({exc}); used fallback '{fb_p.name} · {fb_p.embedding_model}'."
+                            )
+                except Exception as fb_exc:
+                    logger.warning("Fallback embedding failed for doc %s: %s", doc.id, fb_exc)
+                    emb = None
+
             if (
-                allow_local_fallback
+                emb is None
+                and allow_local_fallback
                 and emb_provider.provider_type != "local_fastembed"
                 and is_fastembed_model_cached(cache_dir)
             ):
@@ -311,7 +300,7 @@ async def embed_document_chunks(
                 fallback_note = (
                     f"Remote embeddings failed ({exc}); fell back to local '{DEFAULT_LOCAL_EMBEDDING_MODEL}'."
                 )
-            else:
+            elif emb is None:
                 doc.embedding_status = "failed"
                 db.commit()
                 return "failed", str(exc)

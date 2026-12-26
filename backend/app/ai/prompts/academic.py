@@ -13,7 +13,9 @@ def build_system_prompt(
     has_context: bool = False,
     insufficient_context: bool = False,
     allow_general_knowledge: bool = False,
-    web_sources_available: bool = False,
+    conversation_summary: str | None = None,
+    mentioned_labels: list[str] | None = None,
+    used_supporting_materials: bool = False,
 ) -> str:
     style_map = {
         "concise": "Be concise, structured, and crisp—highlight definitions, formulas, and key points.",
@@ -54,6 +56,34 @@ def build_system_prompt(
             scope_line += f" → Topic: {topic_title}"
         lines.extend(["", "## Current Workspace Scope", scope_line])
 
+    if mentioned_labels:
+        lines.extend(
+            [
+                "",
+                "## Priority Uploaded / Mentioned Resources",
+                f"The student specifically targeted: {', '.join(mentioned_labels)}. "
+                "Ground your answer primarily in excerpts from these targeted resource(s) first."
+                + (
+                    " Supporting excerpts from other library materials are also included where helpful."
+                    if used_supporting_materials
+                    else ""
+                )
+                + " If the student asks for context beyond these files, you may clearly supplement with other retrieved excerpts or general academic knowledge (never fabricate citations).",
+            ]
+        )
+
+    if conversation_summary and conversation_summary.strip():
+        lines.extend(
+            [
+                "",
+                "## Earlier Conversation Memory",
+                "<conversation_memory>",
+                conversation_summary.strip(),
+                "</conversation_memory>",
+                "Use this summary to stay consistent with earlier explanations, equations, and student doubts in this session.",
+            ]
+        )
+
     lines.extend(
         [
             "",
@@ -67,18 +97,11 @@ def build_system_prompt(
     )
 
     if allow_general_knowledge:
-        if web_sources_available:
-            lines.append(
-                "- The student explicitly approved teaching this syllabus topic using AI knowledge + web search because "
-                "no notes were found in their uploaded library. Provide a thorough, clear, exam-ready explanation "
-                "grounded in `<web_sources>` and foundational academic knowledge, citing web sources cleanly with `[1]`, `[2]`."
-            )
-        else:
-            lines.append(
-                "- The student explicitly approved teaching this syllabus topic using your general academic knowledge "
-                "because no notes were found in their uploaded library. Teach it thoroughly and clearly from first principles "
-                "without fabricating document citations."
-            )
+        lines.append(
+            "- The student explicitly approved teaching this syllabus topic using your general academic knowledge "
+            "because no notes were found in their uploaded library. Teach it thoroughly and clearly from first principles "
+            "without fabricating document citations."
+        )
     elif insufficient_context or not has_context:
         lines.append(
             "- IMPORTANT: No sufficiently relevant excerpts were retrieved from the student's uploaded library for this question. "

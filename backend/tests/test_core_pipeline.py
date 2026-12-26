@@ -17,7 +17,7 @@ if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
 from app.core.config import Settings
-from app.document_processing.ocr.provider import OCRResult
+from app.document_processing.vision_client import VisionPageResult
 from app.main import create_app
 
 
@@ -52,8 +52,6 @@ def isolated_data_dir(tmp_path: Path) -> Path:
 def test_full_academic_pipeline_and_persistence(isolated_data_dir: Path, tmp_path: Path) -> None:
     settings = Settings(
         data_dir=isolated_data_dir,
-        ocr_engine="none",
-        enable_docling=False,
         auto_seed_local_embeddings=False,
         allow_local_embedding_fallback=False,
     )
@@ -126,7 +124,7 @@ def test_full_academic_pipeline_and_persistence(isolated_data_dir: Path, tmp_pat
         def fake_vision(img_path, **_kwargs):
             name = Path(img_path).name
             if "p1" in name:
-                return OCRResult(
+                return VisionPageResult(
                     text=(
                         "Unit 1: Quantum Bits and Superposition\n\n"
                         "A qubit is the fundamental unit of quantum information. "
@@ -135,9 +133,8 @@ def test_full_academic_pipeline_and_persistence(isolated_data_dir: Path, tmp_pat
                     ),
                     confidence=None,
                     engine="vision:vision-test-model",
-                    available=True,
                 )
-            return OCRResult(
+            return VisionPageResult(
                 text=(
                     "Unit 2: Pauli Matrices and Gates\n\n"
                     "The Hadamard gate H transforms |0> into (|0> + |1>) / sqrt(2). "
@@ -145,7 +142,6 @@ def test_full_academic_pipeline_and_persistence(isolated_data_dir: Path, tmp_pat
                 ),
                 confidence=None,
                 engine="vision:vision-test-model",
-                available=True,
             )
 
         # 3. Upload PDF + verify deduplication + rejected extension
@@ -262,8 +258,6 @@ def test_full_academic_pipeline_and_persistence(isolated_data_dir: Path, tmp_pat
     # 10. Restart persistence check (fresh FastAPI app pointing to same data dir)
     settings_restart = Settings(
         data_dir=isolated_data_dir,
-        ocr_engine="none",
-        enable_docling=False,
         auto_seed_local_embeddings=False,
         allow_local_embedding_fallback=False,
     )

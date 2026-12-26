@@ -13,9 +13,9 @@ import {
   Copy,
   Edit3,
   ExternalLink,
+  FileDown,
   FileText,
   GitCompare,
-  Globe,
   HelpCircle,
   Layers,
   Loader2,
@@ -32,6 +32,7 @@ import {
   Square,
   SquarePen,
   Trash2,
+  Upload,
   X,
   Zap,
 } from "lucide-react";
@@ -48,14 +49,73 @@ import type {
   Conversation,
   ConversationDetail,
   DashboardSummary,
+  DocumentItem,
+  DocumentListResponse,
+  DocumentUploadResponse,
+  MessageRefItem,
   SettingsResponse,
   Subject,
   SubjectDetail,
 } from "@/types/api";
 import { cn } from "@/utils/cn";
+import { exportChatToPdf } from "@/utils/exportChatPdf";
 import { formatDurationMs } from "@/utils/format";
 
 type ScopeType = "library" | "subject" | "unit" | "topic";
+
+type MentionKind = "document" | "subject" | "unit" | "topic";
+interface MentionChip {
+  kind: MentionKind;
+  id: string;
+  label: string;
+  meta?: string;
+}
+
+const IMAGE_EXTS = new Set(["png", "jpg", "jpeg", "webp"]);
+
+function isImageFile(file: File): boolean {
+  const ext = (file.name.split(".").pop() || "").toLowerCase();
+  return file.type.startsWith("image/") || IMAGE_EXTS.has(ext);
+}
+
+function MessageRefBadges({ refs }: { refs?: MessageRefItem[] }) {
+  if (!refs || refs.length === 0) return null;
+  return (
+    <div className="flex flex-wrap gap-1.5">
+      {refs.map((r) => {
+        const isUploaded = r.origin === "uploaded";
+        const content = (
+          <>
+            {isUploaded ? (
+              <Upload className="h-3 w-3 shrink-0 text-[var(--accent-primary)]" />
+            ) : (
+              <span className="font-semibold text-[var(--accent-primary)]">@</span>
+            )}
+            <span className="max-w-[210px] truncate font-medium">
+              {isUploaded ? `Uploaded: ${r.label}` : r.label}
+            </span>
+            {r.meta && (
+              <span className="font-mono text-[9px] uppercase text-[var(--text-tertiary)]">
+                {r.meta}
+              </span>
+            )}
+          </>
+        );
+        const cls =
+          "inline-flex items-center gap-1 rounded-full border border-[var(--accent-primary)]/30 bg-[var(--accent-primary-soft)]/55 px-2.5 py-0.5 text-[11px] text-[var(--text-primary)] hover:border-[var(--accent-primary)] transition-colors";
+        return r.href ? (
+          <Link key={`${r.origin}-${r.kind}-${r.id}`} to={r.href} className={cls}>
+            {content}
+          </Link>
+        ) : (
+          <span key={`${r.origin}-${r.kind}-${r.id}`} className={cls}>
+            {content}
+          </span>
+        );
+      })}
+    </div>
+  );
+}
 
 function AssistantAvatar() {
   return (
@@ -144,6 +204,7 @@ export function ChatPage() {
   const [pendingUserMsg, setPendingUserMsg] = useState<ChatMessage | null>(null);
   const [activeCitations, setActiveCitations] = useState<Citation[]>([]);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [exportingPdf, setExportingPdf] = useState(false);
   const [savingNoteId, setSavingNoteId] = useState<string | null>(null);
   const [skippedGapIds, setSkippedGapIds] = useState<Set<string>>(() => new Set());
   const [deleteTarget, setDeleteTarget] = useState<Conversation | null>(null);
@@ -157,6 +218,13 @@ export function ChatPage() {
   const [newSubjectId, setNewSubjectId] = useState(() => searchParams.get("subject") || "");
   const [newUnitId, setNewUnitId] = useState(() => searchParams.get("unit") || "");
   const [newTopicId, setNewTopicId] = useState(() => searchParams.get("topic") || "");
+
+  // @-mentions and Library-first document upload progress
+  const [mentions, setMentions] = useState<MentionChip[]>([]);
+  const [mentionQuery, setMentionQuery] = useState<string | null>(null);
+  const [mentionStartPos, setMentionStartPos] = useState<number>(0);
+  const [mentionActiveIdx, setMentionActiveIdx] = useState<number>(0);
+  const [uploadingInChat, setUploadingInChat] = useState<{ label: string; progress: number } | null>(null);
 
   // Sync URL query params (?subject=&unit=&topic=) when arriving from Workspace without creating an empty chat row
   useEffect(() => {
@@ -185,6 +253,7 @@ export function ChatPage() {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
+  const chatStreamRef = useRef<HTMLDivElement>(null);
   const scrollEndRef = useRef<HTMLDivElement>(null);
   const isNearBottomRef = useRef(true);
   const abortRef = useRef<AbortController | null>(null);
@@ -208,6 +277,13 @@ export function ChatPage() {
   const { data: subjects = [] } = useQuery({
     queryKey: ["subjects"],
     queryFn: () => api.get<Subject[]>("/subjects"),
+  });
+
+  const { data: libraryDocsResp } = useQuery({
+    queryKey: ["documents", "chat-mentions"],
+    queryFn: () => api.get<DocumentListResponse>("/documents?limit=200"),
+    enabled: mentionQuery !== null,
+    staleTime: 15_000,
   });
 
   const { data: detail } = useQuery({
@@ -234,6 +310,82 @@ export function ChatPage() {
     }
     return allUnits.flatMap((u) => u.topics);
   }, [allUnits, activeUnitId]);
+
+  const mentionCandidates = useMemo<MentionChip[]>(() => {
+    if (mentionQuery === null) return [];
+    const q = mentionQuery.trim().toLowerCase();
+    const out: MentionChip[] = [];
+    for (const d of libraryDocsResp?.items ?? []) {
+      if (!q || d.original_filename.toLowerCase().includes(q) || (d.subject_name || "").toLowerCase().includes(q)) {
+        out.push({
+          kind: "document",
+          id: d.id,
+          label: d.original_filename,
+          meta: d.file_ext.toUpperCase(),
+        });
+      }
+    }
+    for (const s of subjects) {
+      if (!q || s.name.toLowerCase().includes(q) || (s.code || "").toLowerCase().includes(q)) {
+        out.push({
+          kind: "subject",
+          id: s.id,
+          label: s.name,
+          meta: "Subject",
+        });
+      }
+    }
+    for (const u of allUnits) {
+      const lbl = `Unit ${u.unit_number}: ${u.title}`;
+      if (!q || lbl.toLowerCase().includes(q)) {
+        out.push({
+          kind: "unit",
+          id: u.id,
+          label: lbl,
+          meta: "Unit",
+        });
+      }
+    }
+    for (const t of availableTopics) {
+      if (!q || t.title.toLowerCase().includes(q)) {
+        out.push({
+          kind: "topic",
+          id: t.id,
+          label: t.title,
+          meta: "Topic",
+        });
+      }
+    }
+    return out
+      .filter((c) => !mentions.some((m) => m.kind === c.kind && m.id === c.id))
+      .slice(0, 12);
+  }, [mentionQuery, libraryDocsResp, subjects, allUnits, availableTopics, mentions]);
+
+  const detectMention = (text: string, cursor: number) => {
+    const upto = text.slice(0, cursor);
+    const match = upto.match(/(?:^|\s)@([^\s@]*)$/);
+    if (match) {
+      const token = match[1] || "";
+      setMentionQuery(token);
+      setMentionStartPos(cursor - token.length - 1);
+      setMentionActiveIdx(0);
+    } else {
+      setMentionQuery(null);
+    }
+  };
+
+  const pickMention = (chip: MentionChip) => {
+    setMentions((prev) =>
+      prev.some((m) => m.kind === chip.kind && m.id === chip.id) ? prev : [...prev, chip]
+    );
+    const endPos = textareaRef.current?.selectionStart ?? input.length;
+    const before = input.slice(0, mentionStartPos);
+    const after = input.slice(endPos).replace(/^\s*/, "");
+    const next = `${before}${before && !before.endsWith(" ") ? " " : ""}${after}`;
+    setInput(next);
+    setMentionQuery(null);
+    window.setTimeout(() => textareaRef.current?.focus(), 20);
+  };
 
   const filteredConversations = useMemo(() => {
     const q = railSearch.trim().toLowerCase();
@@ -505,7 +657,7 @@ export function ChatPage() {
             setStreamStageLabel(
               cits.length > 0
                 ? `Found ${cits.length} excerpt(s) — writing answer…`
-                : "Asking AI…"
+                : "Working on your request…"
             );
             setActiveTask({
               id: `chat-${convId}`,
@@ -627,7 +779,104 @@ export function ChatPage() {
 
   const handleSend = async (overrideText?: string) => {
     const textToSend = (overrideText ?? input).trim();
-    if ((!textToSend && attachments.length === 0) || streaming) return;
+    if ((!textToSend && attachments.length === 0) || streaming || uploadingInChat) return;
+
+    const imageFiles = attachments.filter(isImageFile);
+    const docFiles = attachments.filter((f) => !isImageFile(f));
+    const uploadedDocIds: string[] = [];
+    const uploadedRefsPreview: MessageRefItem[] = [];
+
+    // Library-first upload: process non-image resource files in Document Library BEFORE chatting
+    if (docFiles.length > 0) {
+      try {
+        setUploadingInChat({
+          label: `Uploading ${docFiles.length} resource${docFiles.length === 1 ? "" : "s"} to Document Library…`,
+          progress: 12,
+        });
+        const upFd = new FormData();
+        if (activeSubjectId) upFd.append("subject_id", activeSubjectId);
+        if (activeUnitId) upFd.append("unit_id", activeUnitId);
+        if (activeTopicId) upFd.append("topic_id", activeTopicId);
+        upFd.append("category", "lecture_notes");
+        docFiles.forEach((f) => upFd.append("files", f));
+
+        const upRes = await api.post<DocumentUploadResponse>("/documents/upload", upFd);
+        queryClient.invalidateQueries({ queryKey: ["documents"] });
+        queryClient.invalidateQueries({ queryKey: ["dashboard"] });
+
+        const toPoll: { id: string; name: string }[] = [];
+        for (const r of upRes.results) {
+          if (r.status === "accepted" && r.document) {
+            uploadedDocIds.push(r.document.id);
+            uploadedRefsPreview.push({
+              kind: "document",
+              id: r.document.id,
+              label: r.document.original_filename,
+              origin: "uploaded",
+              meta: r.document.file_ext.toUpperCase(),
+              href: `/library?doc=${r.document.id}`,
+            });
+            toPoll.push({ id: r.document.id, name: r.document.original_filename });
+          } else if (r.status === "duplicate" && r.duplicate_of_id) {
+            uploadedDocIds.push(r.duplicate_of_id);
+            uploadedRefsPreview.push({
+              kind: "document",
+              id: r.duplicate_of_id,
+              label: r.filename,
+              origin: "uploaded",
+              href: `/library?doc=${r.duplicate_of_id}`,
+            });
+            pushToast({
+              title: "Already in Library",
+              description: `Using indexed copy of "${r.filename}".`,
+              variant: "info",
+            });
+          } else if (r.status === "rejected") {
+            pushToast({
+              title: `Skipped ${r.filename}`,
+              description: r.message || "Unsupported file.",
+              variant: "warning",
+            });
+          }
+        }
+
+        // Wait for Library processing (extraction + chunking + FTS5/vector indexing) to finish
+        for (let i = 0; i < toPoll.length; i++) {
+          const item = toPoll[i];
+          const deadline = Date.now() + 600_000;
+          while (Date.now() < deadline) {
+            const d = await api.get<DocumentItem>(`/documents/${item.id}`);
+            const basePct = Math.round(((i + Math.min(d.progress || 10, 99) / 100) / toPoll.length) * 100);
+            setUploadingInChat({
+              label: `Processing "${item.name}" in Library (${d.status})…`,
+              progress: Math.max(15, basePct),
+            });
+            if (d.status === "completed") break;
+            if (d.status === "failed") {
+              pushToast({
+                title: `Library processing failed: ${item.name}`,
+                description: d.error_message || "Could not extract document.",
+                variant: "error",
+              });
+              break;
+            }
+            await new Promise((res) => window.setTimeout(res, 900));
+          }
+        }
+        queryClient.invalidateQueries({ queryKey: ["documents"] });
+        queryClient.invalidateQueries({ queryKey: ["dashboard"] });
+      } catch (err) {
+        setUploadingInChat(null);
+        pushToast({
+          title: "Could not upload to Library",
+          description: err instanceof Error ? err.message : String(err),
+          variant: "error",
+        });
+        return;
+      } finally {
+        setUploadingInChat(null);
+      }
+    }
 
     let targetId = conversationId;
     if (!targetId) {
@@ -653,18 +902,65 @@ export function ChatPage() {
       }
     }
 
+    const taggedDocIds = mentions.filter((m) => m.kind === "document").map((m) => m.id);
+    const subjIds = mentions.filter((m) => m.kind === "subject").map((m) => m.id);
+    const unitIds = mentions.filter((m) => m.kind === "unit").map((m) => m.id);
+    const topicIds = mentions.filter((m) => m.kind === "topic").map((m) => m.id);
+
+    const effectivePrompt =
+      textToSend ||
+      (uploadedDocIds.length > 0
+        ? "Summarize or import the uploaded resource."
+        : "");
+
+    // Optimistic preview immediately shows uploaded & tagged files while response loads!
+    const optimisticRefs: MessageRefItem[] = [
+      ...uploadedRefsPreview,
+      ...mentions.map((m) => ({
+        kind: m.kind,
+        id: m.id,
+        label: m.label,
+        origin: "tagged" as const,
+        meta: m.meta || null,
+        href: m.kind === "document" ? `/library?doc=${m.id}` : null,
+      })),
+    ];
+    setPendingUserMsg({
+      id: `pending-${Date.now()}`,
+      conversation_id: targetId,
+      role: "user",
+      content: effectivePrompt || "(See attached material)",
+      retrieval_mode: null,
+      retrieval_count: 0,
+      model_used: null,
+      provider_name: null,
+      insufficient_context: false,
+      error_message: null,
+      citations: [],
+      attachments: [],
+      refs: optimisticRefs,
+      created_at: new Date().toISOString(),
+    });
+
     const fd = new FormData();
-    fd.append("content", textToSend);
+    fd.append("content", effectivePrompt);
     fd.append("reasoning_mode", reasoningMode);
-    attachments.forEach((f) => fd.append("files", f));
+    fd.append("uploaded_document_ids", JSON.stringify(uploadedDocIds));
+    fd.append("mention_document_ids", JSON.stringify(taggedDocIds));
+    fd.append("mention_subject_ids", JSON.stringify(subjIds));
+    fd.append("mention_unit_ids", JSON.stringify(unitIds));
+    fd.append("mention_topic_ids", JSON.stringify(topicIds));
+    imageFiles.forEach((f) => fd.append("files", f));
     setInput("");
     setAttachments([]);
+    setMentions([]);
+    setMentionQuery(null);
     if (textareaRef.current) textareaRef.current.style.height = "auto";
     await runStream(
       targetId,
       fd,
       `/chat/conversations/${targetId}/messages/stream`,
-      textToSend || "Attachment"
+      effectivePrompt || "Attachment"
     );
   };
 
@@ -691,13 +987,12 @@ export function ChatPage() {
     );
   };
 
-  const handleTeachGap = async (promptText: string, useWeb: boolean) => {
+  const handleTeachGap = async (promptText: string) => {
     if (!conversationId || streaming) return;
     const fd = new FormData();
     fd.append("content", promptText);
     fd.append("reasoning_mode", reasoningMode);
     fd.append("allow_general_knowledge", "true");
-    fd.append("use_web_search", useWeb ? "true" : "false");
     await runStream(
       conversationId,
       fd,
@@ -751,6 +1046,36 @@ export function ChatPage() {
     navigator.clipboard.writeText(text).catch(() => undefined);
     setCopiedId(id);
     window.setTimeout(() => setCopiedId(null), 1600);
+  };
+
+  const handleExportPdf = async () => {
+    if (exportingPdf || streaming || !detail?.messages?.length) return;
+    setExportingPdf(true);
+    try {
+      await exportChatToPdf({
+        title: detail.title || "Study Session",
+        scopeLabel: scopeSummaryLabel,
+        modelName:
+          [...detail.messages].reverse().find((m) => m.model_used)?.model_used ||
+          dash?.ai_chat_model ||
+          null,
+        messages: detail.messages,
+        containerEl: chatStreamRef.current,
+      });
+      pushToast({
+        title: "Export PDF ready",
+        description: "Choose “Save as PDF” in the print dialog.",
+        variant: "info",
+      });
+    } catch (err) {
+      pushToast({
+        title: "Could not export PDF",
+        description: err instanceof Error ? err.message : String(err),
+        variant: "error",
+      });
+    } finally {
+      setExportingPdf(false);
+    }
   };
 
   const messages = detail?.messages ?? [];
@@ -1030,81 +1355,56 @@ export function ChatPage() {
             Page citations from your indexed notes appear here after you ask a question.
           </p>
         ) : (
-          activeCitations.map((c) => {
-            const isWeb =
-              c.source_type === "web" && Boolean(c.section_title?.startsWith("http"));
-            let webHost: string | null = null;
-            if (isWeb && c.section_title) {
-              try {
-                webHost = new URL(c.section_title).hostname.replace(/^www\./, "");
-              } catch {
-                webHost = c.section_title;
-              }
-            }
-            return (
-              <div
-                key={c.id}
-                id={`source-card-${c.citation_index}`}
-                className={cn(
-                  "rounded-[12px] border p-3 space-y-1.5 transition-colors",
-                  highlightedCiteIdx === c.citation_index
-                    ? "border-[var(--accent-primary)] bg-[var(--accent-primary-soft)]/35 shadow-[var(--shadow-sm)]"
-                    : "border-[var(--border-subtle)] bg-[var(--surface-elevated)]"
+          activeCitations.map((c) => (
+            <div
+              key={c.id}
+              id={`source-card-${c.citation_index}`}
+              className={cn(
+                "rounded-[12px] border p-3 space-y-1.5 transition-colors",
+                highlightedCiteIdx === c.citation_index
+                  ? "border-[var(--accent-primary)] bg-[var(--accent-primary-soft)]/35 shadow-[var(--shadow-sm)]"
+                  : "border-[var(--border-subtle)] bg-[var(--surface-elevated)]"
+              )}
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-[var(--accent-primary-soft)] px-1 font-mono text-[10px] font-semibold text-[var(--accent-primary)] mr-1.5">
+                    {c.citation_index}
+                  </span>
+                  <span className="text-[12px] font-medium text-[var(--text-primary)] break-words">
+                    {c.filename}
+                  </span>
+                </div>
+                {c.document_id && (
+                  <Link
+                    to={`/library?doc=${c.document_id}`}
+                    title="Open in Library"
+                    className="text-[var(--text-tertiary)] hover:text-[var(--accent-primary)] shrink-0"
+                  >
+                    <ExternalLink className="h-3.5 w-3.5" />
+                  </Link>
                 )}
-              >
-                <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0">
-                    <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-[var(--accent-primary-soft)] px-1 font-mono text-[10px] font-semibold text-[var(--accent-primary)] mr-1.5">
-                      {c.citation_index}
-                    </span>
-                    <span className="text-[12px] font-medium text-[var(--text-primary)] break-words">
-                      {c.filename}
-                    </span>
-                  </div>
-                  {isWeb && c.section_title ? (
-                    <a
-                      href={c.section_title}
-                      target="_blank"
-                      rel="noreferrer"
-                      title="Open web source"
-                      className="text-[var(--text-tertiary)] hover:text-[var(--accent-primary)] shrink-0"
-                    >
-                      <ExternalLink className="h-3.5 w-3.5" />
-                    </a>
-                  ) : (
-                    c.document_id && (
-                      <Link
-                        to={`/library?doc=${c.document_id}`}
-                        title="Open in Library"
-                        className="text-[var(--text-tertiary)] hover:text-[var(--accent-primary)] shrink-0"
-                      >
-                        <ExternalLink className="h-3.5 w-3.5" />
-                      </Link>
-                    )
-                  )}
-                </div>
-                <div className="flex flex-wrap items-center gap-1.5 text-[10.5px] text-[var(--text-tertiary)]">
-                  {c.page_number != null && <span>Page {c.page_number}</span>}
-                  {c.subject_name && !isWeb && <span>· {c.subject_name}</span>}
-                  {isWeb && webHost && <span className="truncate max-w-[160px]">{webHost}</span>}
-                  <Badge tone={isWeb || c.source_type === "hybrid" ? "teal" : "neutral"}>
-                    {isWeb ? "Web" : c.source_type}
-                  </Badge>
-                </div>
-                {c.section_title && !isWeb && (
-                  <p className="text-[11px] font-medium text-[var(--accent-secondary)]">
-                    {c.section_title}
-                  </p>
-                )}
-                <div className="border-t border-[var(--border-subtle)] pt-1.5">
-                  <AcademicMarkdown
-                    content={c.excerpt}
-                    className="text-[11.5px] leading-[1.55] text-[var(--text-secondary)]"
-                  />
-                </div>
               </div>
-            );
-          })
+              <div className="flex flex-wrap items-center gap-1.5 text-[10.5px] text-[var(--text-tertiary)]">
+                {c.page_number != null && <span>Page {c.page_number}</span>}
+                {c.subject_name && <span>· {c.subject_name}</span>}
+                <Badge tone={c.source_type === "hybrid" ? "teal" : "neutral"}>
+                  {c.source_type}
+                </Badge>
+              </div>
+              {c.section_title && (
+                <p className="text-[11px] font-medium text-[var(--accent-secondary)]">
+                  {c.section_title}
+                </p>
+              )}
+              <div className="border-t border-[var(--border-subtle)] pt-1.5">
+                <AcademicMarkdown
+                  content={c.excerpt}
+                  className="text-[11.5px] leading-[1.55] text-[var(--text-secondary)]"
+                />
+              </div>
+            </div>
+          ))
         )}
       </div>
     </>
@@ -1323,6 +1623,16 @@ export function ChatPage() {
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0 ml-auto">
+            {detail?.summary_msg_count && detail.summary_msg_count > 0 ? (
+              <span
+                title={detail.summary_text || "Earlier turns summarized into rolling memory"}
+                className="hidden lg:inline-flex items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--accent-primary-soft)]/55 px-2.5 py-1 text-[10.5px] font-medium text-[var(--accent-primary)]"
+              >
+                <Sparkles className="h-3 w-3" />
+                Memory · {detail.summary_msg_count}
+              </span>
+            ) : null}
+
             {dash?.ai_chat_configured ? (
               <span
                 title={dash.ai_chat_model || undefined}
@@ -1339,6 +1649,24 @@ export function ChatPage() {
                 <span className="status-led status-led-idle shrink-0" />
                 <span className="hidden sm:inline">Connect AI</span>
               </Link>
+            )}
+
+            {messages.length > 0 && (
+              <button
+                type="button"
+                disabled={streaming || exportingPdf}
+                onClick={handleExportPdf}
+                title="Export conversation as a formatted PDF"
+                aria-label="Export chat as PDF"
+                className="inline-flex h-8 items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--surface-panel)] px-2.5 sm:px-3 text-[11.5px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)] transition-colors cursor-pointer disabled:opacity-50"
+              >
+                {exportingPdf ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <FileDown className="h-3.5 w-3.5" />
+                )}
+                <span className="hidden sm:inline">Export PDF</span>
+              </button>
             )}
 
             <button
@@ -1369,6 +1697,7 @@ export function ChatPage() {
           className="flex-1 overflow-y-auto px-4 sm:px-6 relative"
         >
           <div
+            ref={chatStreamRef}
             className={cn(
               "mx-auto w-full max-w-[780px]",
               isEmpty ? "flex min-h-full flex-col py-6 pb-10" : "py-5 space-y-6 pb-8"
@@ -1448,8 +1777,9 @@ export function ChatPage() {
                   )
                   .map((m, idx, visibleMessages) =>
                     m.role === "user" ? (
-                      <div key={m.id} className="flex justify-end">
+                      <div key={m.id} data-message-id={m.id} className="flex justify-end">
                         <div className="max-w-[85%] sm:max-w-[78%] rounded-[22px] rounded-br-[6px] border border-[var(--border-subtle)] bg-[var(--surface-elevated)] px-4 py-3 text-[14px] leading-[1.6] text-[var(--text-primary)] shadow-[var(--shadow-xs)] space-y-2">
+                          <MessageRefBadges refs={m.refs} />
                           {m.attachments.length > 0 && (
                             <div className="flex flex-wrap gap-2">
                               {m.attachments.map((att) =>
@@ -1475,7 +1805,7 @@ export function ChatPage() {
                         </div>
                       </div>
                     ) : (
-                      <div key={m.id} className="group flex items-start gap-3">
+                      <div key={m.id} data-message-id={m.id} className="group flex items-start gap-3">
                         <AssistantAvatar />
                         <div className="min-w-0 flex-1 space-y-2.5 pt-0.5">
                           <div className="flex items-center gap-2 flex-wrap text-[11px] text-[var(--text-tertiary)]">
@@ -1492,11 +1822,6 @@ export function ChatPage() {
                                 {formatDurationMs(m.duration_ms)}
                               </span>
                             )}
-                            {m.retrieval_mode === "web_ai" && (
-                              <Badge tone="teal">
-                                <Globe className="h-2.5 w-2.5" /> AI + Web
-                              </Badge>
-                            )}
                             {m.retrieval_mode === "ai_knowledge" && (
                               <Badge tone="accent">
                                 <Sparkles className="h-2.5 w-2.5" /> AI Knowledge
@@ -1504,7 +1829,6 @@ export function ChatPage() {
                             )}
                             {m.insufficient_context &&
                               m.retrieval_mode !== "ai_knowledge" &&
-                              m.retrieval_mode !== "web_ai" &&
                               m.error_message !== "syllabus_gap_pending" && (
                                 <Badge tone="warning">Limited notes coverage</Badge>
                               )}
@@ -1534,26 +1858,12 @@ export function ChatPage() {
                                       const prevUser = [...visibleMessages.slice(0, idx)]
                                         .reverse()
                                         .find((x) => x.role === "user");
-                                      handleTeachGap(prevUser?.content || "", false);
+                                      handleTeachGap(prevUser?.content || "");
                                     }}
                                     className="inline-flex h-8 items-center gap-1.5 rounded-full bg-[var(--cta-bg)] px-3.5 text-[12px] font-medium text-[var(--cta-fg)] hover:bg-[var(--cta-hover)] transition-colors cursor-pointer disabled:opacity-50"
                                   >
                                     <Sparkles className="h-3.5 w-3.5" />
                                     Yes, teach it
-                                  </button>
-                                  <button
-                                    type="button"
-                                    disabled={streaming}
-                                    onClick={() => {
-                                      const prevUser = [...visibleMessages.slice(0, idx)]
-                                        .reverse()
-                                        .find((x) => x.role === "user");
-                                      handleTeachGap(prevUser?.content || "", true);
-                                    }}
-                                    className="inline-flex h-8 items-center gap-1.5 rounded-full border border-[var(--accent-secondary)]/45 bg-[var(--surface-elevated)] px-3.5 text-[12px] font-medium text-[var(--accent-secondary)] hover:bg-[var(--accent-secondary-soft)] transition-colors cursor-pointer disabled:opacity-50"
-                                  >
-                                    <Globe className="h-3.5 w-3.5" />
-                                    Yes + Web Search
                                   </button>
                                   <button
                                     type="button"
@@ -1650,7 +1960,8 @@ export function ChatPage() {
 
                 {showPendingUser && pendingUserMsg && (
                   <div className="flex justify-end">
-                    <div className="max-w-[85%] sm:max-w-[78%] rounded-[22px] rounded-br-[6px] border border-[var(--border-subtle)] bg-[var(--surface-elevated)] px-4 py-3 text-[14px] text-[var(--text-primary)] shadow-[var(--shadow-xs)]">
+                    <div className="max-w-[85%] sm:max-w-[78%] rounded-[22px] rounded-br-[6px] border border-[var(--border-subtle)] bg-[var(--surface-elevated)] px-4 py-3 text-[14px] text-[var(--text-primary)] shadow-[var(--shadow-xs)] space-y-2">
+                      <MessageRefBadges refs={pendingUserMsg.refs} />
                       <p className="whitespace-pre-wrap">{pendingUserMsg.content}</p>
                     </div>
                   </div>
@@ -1731,16 +2042,92 @@ export function ChatPage() {
 
         {/* Floating Pill Composer Dock */}
         <div className="shrink-0 px-3 sm:px-6 pb-4 sm:pb-5 pt-2">
-          <div className="mx-auto max-w-[780px] space-y-2">
-            {attachments.length > 0 && (
-              <div className="flex flex-wrap gap-2 px-1">
+          <div className="mx-auto max-w-[780px] space-y-2 relative">
+            {/* Inline Library Processing Banner (when uploading resources in AI Chat) */}
+            {uploadingInChat && (
+              <div className="rounded-[14px] border border-[var(--accent-primary)]/35 bg-[var(--accent-primary-soft)]/45 px-3.5 py-2.5 flex items-center gap-3 text-[12px]">
+                <Loader2 className="h-4 w-4 shrink-0 animate-spin text-[var(--accent-primary)]" />
+                <div className="min-w-0 flex-1 space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="truncate font-medium text-[var(--text-primary)]">{uploadingInChat.label}</span>
+                    <span className="font-mono text-[10.5px] text-[var(--accent-primary)] tabular-nums">{uploadingInChat.progress}%</span>
+                  </div>
+                  <div className="h-1.5 w-full rounded-full bg-[var(--surface-elevated)] overflow-hidden">
+                    <div
+                      className="h-full bg-[var(--accent-primary)] transition-all duration-300"
+                      style={{ width: `${uploadingInChat.progress}%` }}
+                    />
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* @-Mention Floating Popover */}
+            {mentionQuery !== null && mentionCandidates.length > 0 && (
+              <div className="absolute bottom-full left-0 right-0 mb-2 z-30 rounded-[16px] border border-[var(--border-default)] bg-[var(--surface-elevated)] shadow-[var(--shadow-lg)] p-1.5 max-h-[260px] overflow-y-auto">
+                <p className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-tertiary)]">
+                  Target a resource, subject, unit, or topic
+                </p>
+                {mentionCandidates.map((cand, i) => (
+                  <button
+                    key={`${cand.kind}-${cand.id}`}
+                    type="button"
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      pickMention(cand);
+                    }}
+                    className={cn(
+                      "w-full flex items-center justify-between gap-2 rounded-[10px] px-2.5 py-1.5 text-left text-[12.5px] cursor-pointer transition-colors",
+                      i === mentionActiveIdx
+                        ? "bg-[var(--accent-primary-soft)] text-[var(--text-primary)]"
+                        : "text-[var(--text-secondary)] hover:bg-[var(--surface-hover)]"
+                    )}
+                  >
+                    <span className="flex items-center gap-2 min-w-0">
+                      <span className="text-[var(--accent-primary)] font-semibold">@</span>
+                      <span className="truncate font-medium text-[var(--text-primary)]">{cand.label}</span>
+                    </span>
+                    {cand.meta && (
+                      <span className="shrink-0 rounded bg-[var(--surface-subtle)] border border-[var(--border-subtle)] px-1.5 py-0.5 font-mono text-[9.5px] text-[var(--text-tertiary)]">
+                        {cand.meta}
+                      </span>
+                    )}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {/* Active @-Mention Chips + Attachments */}
+            {(mentions.length > 0 || attachments.length > 0) && (
+              <div className="flex flex-wrap gap-1.5 px-1">
+                {mentions.map((m) => (
+                  <span
+                    key={`${m.kind}-${m.id}`}
+                    className="inline-flex items-center gap-1 rounded-full border border-[var(--accent-primary)]/35 bg-[var(--accent-primary-soft)]/70 px-2.5 py-1 text-[11.5px] font-medium text-[var(--accent-primary)] shadow-[var(--shadow-xs)]"
+                  >
+                    <span>@{m.label}</span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setMentions((prev) => prev.filter((x) => !(x.kind === m.kind && x.id === m.id)))
+                      }
+                      className="hover:text-[var(--status-error)] cursor-pointer"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </span>
+                ))}
                 {attachments.map((f, i) => (
                   <span
                     key={`${f.name}-${i}`}
+                    title={isImageFile(f) ? "Sent directly as image" : "Will be processed in Document Library first"}
                     className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-default)] bg-[var(--surface-elevated)] px-3 py-1 text-[11.5px] shadow-[var(--shadow-xs)]"
                   >
                     <FileText className="h-3 w-3 text-[var(--accent-primary)]" />
                     <span className="max-w-[160px] truncate">{f.name}</span>
+                    {!isImageFile(f) && (
+                      <span className="font-mono text-[9.5px] text-[var(--text-tertiary)]">→ Lib</span>
+                    )}
                     <button
                       type="button"
                       onClick={() => setAttachments((p) => p.filter((_, idx) => idx !== i))}
@@ -1760,25 +2147,49 @@ export function ChatPage() {
                 value={input}
                 onPaste={handlePaste}
                 onChange={(e) => {
-                  setInput(e.target.value);
+                  const val = e.target.value;
+                  setInput(val);
                   resizeTextarea(e.currentTarget);
+                  detectMention(val, e.currentTarget.selectionStart ?? val.length);
                 }}
                 onKeyDown={(e) => {
+                  if (mentionQuery !== null && mentionCandidates.length > 0) {
+                    if (e.key === "ArrowDown") {
+                      e.preventDefault();
+                      setMentionActiveIdx((i) => (i + 1) % mentionCandidates.length);
+                      return;
+                    }
+                    if (e.key === "ArrowUp") {
+                      e.preventDefault();
+                      setMentionActiveIdx((i) => (i - 1 + mentionCandidates.length) % mentionCandidates.length);
+                      return;
+                    }
+                    if (e.key === "Enter" || e.key === "Tab") {
+                      e.preventDefault();
+                      pickMention(mentionCandidates[mentionActiveIdx]);
+                      return;
+                    }
+                    if (e.key === "Escape") {
+                      e.preventDefault();
+                      setMentionQuery(null);
+                      return;
+                    }
+                  }
                   if (e.key === "Enter" && !e.shiftKey) {
                     e.preventDefault();
                     handleSend();
                   }
                 }}
-                placeholder={`Ask ScoreOS about ${scopeSummaryLabel}…`}
+                placeholder={`Ask ScoreOS about ${scopeSummaryLabel}… (type @ to target files or units)`}
                 className="no-focus-ring w-full resize-none border-0 bg-transparent text-[14.5px] leading-[1.55] text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)] focus:outline-none focus-visible:outline-none overflow-y-auto max-h-[180px]"
               />
 
               <div className="mt-2 flex items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5 min-w-0">
+                <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
                   <button
                     type="button"
                     onClick={() => fileInputRef.current?.click()}
-                    title="Attach image or document"
+                    title="Attach file (documents process in Library first; images analyze directly)"
                     aria-label="Attach file"
                     className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--surface-panel)] text-[var(--text-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] cursor-pointer transition-colors"
                   >
@@ -1788,7 +2199,7 @@ export function ChatPage() {
                     ref={fileInputRef}
                     type="file"
                     multiple
-                    accept=".png,.jpg,.jpeg,.webp,.pdf,.txt,.md,.docx"
+                    accept=".png,.jpg,.jpeg,.webp,.pdf,.txt,.md,.docx,.pptx,.csv,.xlsx"
                     className="hidden"
                     onChange={(e) => {
                       const picked = Array.from(e.target.files || []);

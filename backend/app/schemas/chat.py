@@ -29,14 +29,12 @@ class ProviderCreate(BaseModel):
     api_key: str | None = None
     chat_model: str | None = Field(None, max_length=200)
     image_model: str | None = Field(None, max_length=200)
-    ocr_model: str | None = Field(None, max_length=200)
     embedding_model: str | None = Field(None, max_length=200)
     temperature: float = Field(0.3, ge=0.0, le=2.0)
     max_tokens: int = Field(0, ge=0, le=131072)  # 0 = model default / full capacity
     timeout_seconds: int = Field(300, ge=5, le=600)
     is_default_chat: bool = False
     is_default_image: bool = False
-    is_default_ocr: bool = False
     is_default_embedding: bool = False
     is_local: bool = False
     is_enabled: bool = True
@@ -50,7 +48,6 @@ class ProviderUpdate(BaseModel):
     clear_api_key: bool = False
     chat_model: str | None = Field(None, max_length=200)
     image_model: str | None = Field(None, max_length=200)
-    ocr_model: str | None = Field(None, max_length=200)
     embedding_model: str | None = Field(None, max_length=200)
     temperature: float | None = Field(None, ge=0.0, le=2.0)
     max_tokens: int | None = Field(None, ge=0, le=131072)
@@ -70,14 +67,12 @@ class ProviderOut(BaseModel):
     api_key_hint: str | None = None
     chat_model: str | None
     image_model: str | None = None
-    ocr_model: str | None = None
     embedding_model: str | None
     temperature: float
     max_tokens: int
     timeout_seconds: int
     is_default_chat: bool
     is_default_image: bool = False
-    is_default_ocr: bool = False
     is_default_embedding: bool
     is_local: bool
     is_enabled: bool
@@ -89,25 +84,40 @@ class ProviderOut(BaseModel):
 
 
 class SetDefaultProviderRequest(BaseModel):
-    role: Literal["chat", "image", "ocr", "embedding"]
+    role: Literal["chat", "image", "embedding"]
 
 
 class SlotRoutingOut(BaseModel):
-    role: Literal["text", "image", "ocr", "embedding"]
+    role: Literal["text", "image", "embedding"]
     provider_id: str | None = None
     provider_name: str | None = None
     model: str | None = None
     is_local: bool = False
     fallback_label: str | None = None
+    fallback_provider_id: str | None = None
+    fallback_provider_name: str | None = None
+    fallback_model: str | None = None
     status: Literal["configured", "local_fallback", "fallback_to_text", "unconfigured"] = "unconfigured"
+
+
+class SetFallbackRequest(BaseModel):
+    role: Literal["chat", "image", "embedding"]
+    provider_id: str | None = None
+
+
+class MessageRefItem(BaseModel):
+    kind: Literal["document", "subject", "unit", "topic"]
+    id: str
+    label: str
+    origin: Literal["uploaded", "tagged"] = "tagged"
+    meta: str | None = None
+    href: str | None = None
 
 
 class ProviderRoutingSummaryOut(BaseModel):
     text: SlotRoutingOut
     image: SlotRoutingOut
-    ocr: SlotRoutingOut
     embedding: SlotRoutingOut
-    local_ocr_engine: str
     local_embedding_available: bool
     local_embedding_cached: bool
     local_embedding_model: str
@@ -121,7 +131,6 @@ class ProviderTestResult(BaseModel):
     models_found: int = 0
     chat_ok: bool | None = None
     image_ok: bool | None = None
-    ocr_ok: bool | None = None
     embedding_ok: bool | None = None
 
 
@@ -197,6 +206,7 @@ class MessageOut(BaseModel):
     duration_ms: int | None = None
     citations: list[CitationOut] = Field(default_factory=list)
     attachments: list[AttachmentOut] = Field(default_factory=list)
+    refs: list[MessageRefItem] = Field(default_factory=list)
     created_at: datetime
 
 
@@ -211,6 +221,8 @@ class ConversationOut(BaseModel):
     topic_id: str | None
     topic_title: str | None = None
     is_pinned: bool = False
+    summary_text: str | None = None
+    summary_msg_count: int = 0
     message_count: int = 0
     created_at: datetime
     updated_at: datetime

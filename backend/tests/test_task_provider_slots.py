@@ -4,11 +4,14 @@ import asyncio
 import io
 import json
 import sys
+import time
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
+import docx
 from fastapi.testclient import TestClient
 from PIL import Image
+from pptx import Presentation
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 if str(BACKEND_DIR) not in sys.path:
@@ -19,8 +22,8 @@ from app.core.secrets import SecretStore
 from app.database.session import get_session_factory
 from app.document_processing.chunking.semantic_chunker import ChunkDraft
 from app.document_processing.indexing.indexer import embed_document_chunks, replace_extracted_content
-from app.document_processing.ocr.provider import OCRResult
 from app.document_processing.parsers.base import ParsedDocument, ParsedPage
+from app.document_processing.vision_client import VisionPageResult
 from app.main import create_app
 from app.models.document import Document
 from app.rag.embeddings.client import EmbeddingError
@@ -34,17 +37,59 @@ def _tiny_png() -> bytes:
     return buf.getvalue()
 
 
-def test_four_independent_provider_slots_and_image_routing(tmp_path: Path) -> None:
+def _make_blank_pdf_bytes(num_pages: int) -> bytes:
+    imgs = [Image.new("RGB", (400, 300), color=(255, 255, 255)) for _ in range(num_pages)]
+    buf = io.BytesIO()
+    imgs[0].save(buf, format="PDF", save_all=True, append_images=imgs[1:])
+    return buf.getvalue()
+
+
+def _make_text_pdf_bytes(text: str) -> bytes:
+    """Minimal valid 1-page PDF containing selectable embedded text (zero external deps)."""
+    safe = text.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+    stream = f"BT /F1 12 Tf 72 720 Td ({safe}) Tj ET".encode("latin-1")
+    objs = [
+        b"1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n",
+        b"2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n",
+        b"3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >> endobj\n",
+        f"4 0 obj << /Length {len(stream)} >> stream\n".encode("latin-1") + stream + b"\nendstream endobj\n",
+        b"5 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj\n",
+    ]
+    out = bytearray(b"%PDF-1.4\n")
+    offsets = [0]
+    for obj in objs:
+        offsets.append(len(out))
+        out.extend(obj)
+    xref_pos = len(out)
+    out.extend(f"xref\n0 {len(offsets)}\n".encode("latin-1"))
+    out.extend(b"0000000000 65535 f \n")
+    for off in offsets[1:]:
+        out.extend(f"{off:010d} 00000 n \n".encode("latin-1"))
+    out.extend(
+        f"trailer << /Size {len(offsets)} /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n".encode("latin-1")
+    )
+    return bytes(out)
+
+
+def _wait_for_doc(client: TestClient, doc_id: str, timeout_s: float = 20.0) -> dict:
+    deadline = time.time() + timeout_s
+    while time.time() < deadline:
+        d = client.get(f"/api/v1/documents/{doc_id}").json()
+        if d["status"] in ("completed", "failed"):
+            return d
+        time.sleep(0.15)
+    raise AssertionError(f"Timed out waiting for {doc_id}")
+
+
+def test_three_independent_provider_slots_and_image_routing(tmp_path: Path) -> None:
     settings = Settings(
         data_dir=tmp_path / "scoreos_slots",
-        ocr_engine="auto",
-        enable_docling=False,
         auto_seed_local_embeddings=False,
     )
     app = create_app(settings_override=settings, use_keyring=False)
 
     with TestClient(app) as client:
-        # 1. Create 4 completely separate providers (one per task slot)
+        # 1. Create 3 independent providers (text, vision/image, embedding)
         p_text = client.post(
             "/api/v1/providers",
             json={
@@ -65,16 +110,6 @@ def test_four_independent_provider_slots_and_image_routing(tmp_path: Path) -> No
                 "image_model": "vision-model-v2",
             },
         )
-        p_ocr = client.post(
-            "/api/v1/providers",
-            json={
-                "name": "OCR Provider",
-                "provider_type": "openai_compatible",
-                "base_url": "https://ocr.example.com/v1",
-                "api_key": "sk-ocr-333333",
-                "ocr_model": "ocr-model-v3",
-            },
-        )
         p_emb = client.post(
             "/api/v1/providers",
             json={
@@ -87,33 +122,31 @@ def test_four_independent_provider_slots_and_image_routing(tmp_path: Path) -> No
         )
         assert p_text.status_code == 201
         assert p_img.status_code == 201
-        assert p_ocr.status_code == 201
         assert p_emb.status_code == 201
 
         id_text = p_text.json()["id"]
         id_img = p_img.json()["id"]
-        id_ocr = p_ocr.json()["id"]
         id_emb = p_emb.json()["id"]
 
         # Cannot assign a role whose model is not configured on that provider
-        bad = client.post(f"/api/v1/providers/{id_text}/set-default", json={"role": "ocr"})
+        bad = client.post(f"/api/v1/providers/{id_text}/set-default", json={"role": "image"})
         assert bad.status_code == 400
-        assert bad.json()["error"]["code"] == "missing_ocr_model"
+        assert bad.json()["error"]["code"] == "missing_image_model"
 
-        # Explicitly set each of the 4 independent defaults
         for pid, role in (
             (id_text, "chat"),
             (id_img, "image"),
-            (id_ocr, "ocr"),
             (id_emb, "embedding"),
         ):
             r = client.post(f"/api/v1/providers/{pid}/set-default", json={"role": role})
             assert r.status_code == 200
 
-        # Verify GET /api/v1/providers/routing exposes exact 4-slot assignment
         routing = client.get("/api/v1/providers/routing")
         assert routing.status_code == 200
         data = routing.json()
+        assert set(["text", "image", "embedding"]).issubset(data.keys())
+        assert "ocr" not in data
+
         assert data["text"]["provider_id"] == id_text
         assert data["text"]["model"] == "text-model-v1"
         assert data["text"]["status"] == "configured"
@@ -121,9 +154,6 @@ def test_four_independent_provider_slots_and_image_routing(tmp_path: Path) -> No
         assert data["image"]["provider_id"] == id_img
         assert data["image"]["model"] == "vision-model-v2"
         assert data["image"]["status"] == "configured"
-
-        assert data["ocr"]["status"] == "unconfigured"
-        assert "Disabled" in (data["ocr"]["fallback_label"] or "")
 
         assert data["embedding"]["provider_id"] == id_emb
         assert data["embedding"]["model"] == "vendor/embed-v4"
@@ -160,7 +190,7 @@ def test_four_independent_provider_slots_and_image_routing(tmp_path: Path) -> No
             {"base_url": "https://vision.example.com/v1", "model": "vision-model-v2"},
         ]
 
-        # 3. Verify remote embedding failure falls back cleanly to cached local FastEmbed
+        # 3. Verify remote embedding failure falls back cleanly when allow_local_fallback=True
         factory = get_session_factory()
         vector_store: QdrantLocalAdapter = app.state.ctx.vector_store
         secret_store: SecretStore = app.state.ctx.secret_store
@@ -184,12 +214,10 @@ def test_four_independent_provider_slots_and_image_routing(tmp_path: Path) -> No
                     ParsedPage(
                         page_number=1,
                         text_content="Eigenvalues and eigenvectors of matrices.",
-                        extraction_method="native",
+                        extraction_method="plain_text",
                     )
                 ],
                 assets=[],
-                ocr_used=False,
-                ocr_engine="none",
             )
             chunks = [
                 ChunkDraft(
@@ -203,7 +231,6 @@ def test_four_independent_provider_slots_and_image_routing(tmp_path: Path) -> No
             ]
             replace_extracted_content(db, doc, parsed, chunks, vector_store=vector_store)
 
-            # With allow_local_fallback=False, remote failure stays failed (honest)
             with patch(
                 "app.document_processing.indexing.indexer.embed_texts",
                 new=AsyncMock(side_effect=EmbeddingError("HTTP 400: DEGRADED function")),
@@ -221,7 +248,6 @@ def test_four_independent_provider_slots_and_image_routing(tmp_path: Path) -> No
                 assert st_off == "failed"
                 assert "DEGRADED" in (warn_off or "")
 
-            # With allow_local_fallback=True (if local cache present), seamlessly falls back offline
             if data["local_embedding_cached"]:
                 with patch(
                     "app.document_processing.indexing.indexer.embed_texts",
@@ -242,23 +268,10 @@ def test_four_independent_provider_slots_and_image_routing(tmp_path: Path) -> No
                     assert json.loads(json.dumps(doc.embedding_status)) == "completed"
 
 
-def _make_pdf_bytes(num_pages: int) -> bytes:
-    imgs = [Image.new("RGB", (400, 300), color=(255, 255, 255)) for _ in range(num_pages)]
-    buf = io.BytesIO()
-    imgs[0].save(buf, format="PDF", save_all=True, append_images=imgs[1:])
-    return buf.getvalue()
-
-
-def test_ingest_and_reprocess_use_cloud_ocr_with_no_local_fallback(tmp_path: Path) -> None:
-    import time
-
-    pdf_bytes = _make_pdf_bytes(3)
-
+def test_blank_pdf_fails_honestly_when_vision_returns_503(tmp_path: Path) -> None:
+    pdf_bytes = _make_blank_pdf_bytes(3)
     settings = Settings(
-        data_dir=tmp_path / "scoreos_cloud_ocr",
-        ocr_engine="auto",
-        ocr_allow_local_fallback=False,
-        enable_docling=False,
+        data_dir=tmp_path / "scoreos_cloud_vision",
         auto_seed_local_embeddings=False,
     )
     app = create_app(settings_override=settings, use_keyring=False)
@@ -277,21 +290,13 @@ def test_ingest_and_reprocess_use_cloud_ocr_with_no_local_fallback(tmp_path: Pat
         )
         assert prov.status_code == 201
 
-        routing = client.get("/api/v1/providers/routing").json()
-        assert routing["image"]["status"] == "configured"
-        assert routing["image"]["model"] == "test/vision-model"
-        assert routing["ocr"]["status"] == "unconfigured"
-        assert routing["local_ocr_engine"] == "disabled"
-
         calls: list[str] = []
 
         def fake_cloud_503(_img_path, **kwargs):
             calls.append(kwargs["model"])
-            return OCRResult(
+            return VisionPageResult(
                 text="",
-                confidence=None,
                 engine=f"vision:{kwargs['model']}",
-                available=True,
                 warning="Vision AI returned HTTP 503: content safety screening is temporarily unavailable",
             )
 
@@ -303,101 +308,121 @@ def test_ingest_and_reprocess_use_cloud_ocr_with_no_local_fallback(tmp_path: Pat
             )
             assert up.status_code == 201
             doc_id = up.json()["results"][0]["document"]["id"]
+            final_doc = _wait_for_doc(client, doc_id)
 
-            deadline = time.time() + 15.0
-            final_doc = None
-            while time.time() < deadline:
-                d = client.get(f"/api/v1/documents/{doc_id}").json()
-                if d["status"] in ("completed", "failed"):
-                    final_doc = d
-                    break
-                time.sleep(0.15)
-
-        assert final_doc is not None
-        # Normal ingest MUST invoke cloud OCR, stop after 2 strikes (not 3), and NEVER fall back to local rapidocr
         assert len(calls) == 2
         assert final_doc["status"] == "failed"
-        assert final_doc["ocr_engine"] != "rapidocr"
         assert "HTTP 503" in (final_doc["error_message"] or "")
-        assert "vision model failed" in (final_doc["error_message"] or "").lower()
 
 
-def test_upload_ocr_only_skips_chunking_and_embeddings(tmp_path: Path) -> None:
-    import time
+def test_text_fallback_when_vision_unconfigured_or_unavailable(tmp_path: Path) -> None:
+    """Any PDF/DOCX/PPTX/CSV extracts embedded text automatically if Vision is missing or fails."""
+    pdf_bytes = _make_text_pdf_bytes("Theorem: Eigenvalues satisfy det(A - lambda I) = 0.")
 
-    pdf_bytes = _make_pdf_bytes(1)
+    docx_buf = io.BytesIO()
+    d = docx.Document()
+    d.add_heading("Combinatorics", level=1)
+    d.add_paragraph("Pigeonhole Principle notes for discrete math.")
+    d.save(docx_buf)
 
-    settings = Settings(
-        data_dir=tmp_path / "scoreos_ocr_only",
-        ocr_engine="auto",
-        ocr_allow_local_fallback=False,
-        enable_docling=False,
+    pptx_buf = io.BytesIO()
+    prs = Presentation()
+    s = prs.slides.add_slide(prs.slide_layouts[1])
+    s.shapes.title.text = "Graphs"
+    s.placeholders[1].text = "BFS and DFS graph traversals."
+    prs.save(pptx_buf)
+
+    csv_bytes = b"Topic,Marks\nSets,10\nGraphs,15\n"
+
+    # Case A: NO Vision model configured at all
+    settings_a = Settings(
+        data_dir=tmp_path / "scoreos_no_vision",
         auto_seed_local_embeddings=False,
     )
-    app = create_app(settings_override=settings, use_keyring=False)
+    app_a = create_app(settings_override=settings_a, use_keyring=False)
+    with TestClient(app_a) as client:
+        up = client.post(
+            "/api/v1/documents/upload",
+            data={"category": "lecture_notes"},
+            files=[
+                ("files", ("eigen.pdf", pdf_bytes, "application/pdf")),
+                ("files", ("combo.docx", docx_buf.getvalue(), "application/vnd.openxmlformats-officedocument.wordprocessingml.document")),
+                ("files", ("graphs.pptx", pptx_buf.getvalue(), "application/vnd.openxmlformats-officedocument.presentationml.presentation")),
+                ("files", ("marks.csv", csv_bytes, "text/csv")),
+            ],
+        )
+        assert up.status_code == 201
+        expected = {
+            "eigen.pdf": ("pdf_text", "Eigenvalues"),
+            "combo.docx": ("docx", "Pigeonhole"),
+            "graphs.pptx": ("pptx", "BFS"),
+            "marks.csv": ("spreadsheet", "Graphs"),
+        }
+        for item in up.json()["results"]:
+            doc = _wait_for_doc(client, item["document"]["id"])
+            assert doc["status"] == "completed", f"{doc['original_filename']} failed: {doc['error_message']}"
+            assert doc["chunk_count"] >= 1
+            pages = client.get(f"/api/v1/documents/{doc['id']}/pages").json()
+            exp_method, exp_kw = expected[doc["original_filename"]]
+            assert pages[0]["extraction_method"] == exp_method
+            assert exp_kw in pages[0]["text_content"]
 
-    with TestClient(app) as client:
-        prov = client.post(
+    # Case B: Vision IS configured, but returns HTTP 503 — must fall back to embedded text cleanly!
+    settings_b = Settings(
+        data_dir=tmp_path / "scoreos_vision_503_fallback",
+        auto_seed_local_embeddings=False,
+    )
+    app_b = create_app(settings_override=settings_b, use_keyring=False)
+    with TestClient(app_b) as client:
+        client.post(
             "/api/v1/providers",
             json={
-                "name": "Ollama Test",
-                "provider_type": "ollama",
-                "base_url": "http://127.0.0.1:11434/v1",
-                "image_model": "qwen3-vl:4b",
+                "name": "Flaky Vision",
+                "provider_type": "openai_compatible",
+                "base_url": "https://vision.example.com/v1",
+                "api_key": "sk-flaky-1234",
+                "image_model": "flaky-vision",
                 "is_default_image": True,
-                "is_local": True,
             },
         )
-        assert prov.status_code == 201
 
-        def fake_vision_ok(_img_path, **kwargs):
-            assert kwargs["timeout_seconds"] >= 240
-            return OCRResult(
-                text="# Combinatorics\n\nSum Rule: $m + n$ ways.",
-                confidence=None,
-                engine=f"vision:{kwargs['model']}",
-                available=True,
+        def fail_vision(_img_path, **_kwargs):
+            return VisionPageResult(
+                text="",
+                engine="vision:flaky-vision",
+                warning="Vision AI returned HTTP 503: unavailable",
             )
 
-        with patch("app.document_processing.worker.transcribe_page_with_vision", side_effect=fake_vision_ok):
+        with patch("app.document_processing.worker.transcribe_page_with_vision", side_effect=fail_vision):
             up = client.post(
                 "/api/v1/documents/upload",
-                data={"category": "handwritten_notes", "ocr_only": "true"},
-                files=[("files", ("math_p1.pdf", pdf_bytes, "application/pdf"))],
+                data={"category": "lecture_notes"},
+                files=[
+                    ("files", ("eigen.pdf", pdf_bytes, "application/pdf")),
+                    ("files", ("combo.docx", docx_buf.getvalue(), "application/vnd.openxmlformats-officedocument.wordprocessingml.document")),
+                    ("files", ("graphs.pptx", pptx_buf.getvalue(), "application/vnd.openxmlformats-officedocument.presentationml.presentation")),
+                    ("files", ("marks.csv", csv_bytes, "text/csv")),
+                ],
             )
             assert up.status_code == 201
-            doc_id = up.json()["results"][0]["document"]["id"]
-
-            deadline = time.time() + 15.0
-            final_doc = None
-            while time.time() < deadline:
-                d = client.get(f"/api/v1/documents/{doc_id}").json()
-                if d["status"] in ("completed", "failed"):
-                    final_doc = d
-                    break
-                time.sleep(0.15)
-
-        assert final_doc is not None
-        assert final_doc["status"] == "completed", final_doc.get("error_message")
-        assert final_doc["ocr_used"] is True
-        assert final_doc["ocr_engine"] == "vision:qwen3-vl:4b"
-        assert final_doc["chunk_count"] == 0
-        assert final_doc["embedding_status"] == "skipped_ocr_only"
-
-        pages = client.get(f"/api/v1/documents/{doc_id}/pages").json()
-        assert len(pages) == 1
-        assert "Sum Rule" in pages[0]["text_content"]
-        chunks = client.get(f"/api/v1/documents/{doc_id}/chunks").json()
-        assert chunks == []
+            expected = {
+                "eigen.pdf": ("pdf_text", "Eigenvalues"),
+                "combo.docx": ("docx", "Pigeonhole"),
+                "graphs.pptx": ("pptx", "BFS"),
+                "marks.csv": ("spreadsheet", "Graphs"),
+            }
+            for item in up.json()["results"]:
+                doc = _wait_for_doc(client, item["document"]["id"])
+                assert doc["status"] == "completed", f"{doc['original_filename']} failed: {doc['error_message']}"
+                assert doc["chunk_count"] >= 1
+                pages = client.get(f"/api/v1/documents/{doc['id']}/pages").json()
+                exp_method, exp_kw = expected[doc["original_filename"]]
+                assert pages[0]["extraction_method"] == exp_method
+                assert exp_kw in pages[0]["text_content"]
 
 
 def test_universal_vision_for_all_resource_types(tmp_path: Path) -> None:
-    import time
-    import docx
-    from pptx import Presentation
-
-    # Build multi-page PDF, DOCX, PPTX, TXT, CSV — EVERY page of EVERY resource MUST go to Vision AI
-    pdf_bytes = _make_pdf_bytes(2)
+    pdf_bytes = _make_blank_pdf_bytes(2)
 
     docx_buf = io.BytesIO()
     d = docx.Document()
@@ -417,9 +442,6 @@ def test_universal_vision_for_all_resource_types(tmp_path: Path) -> None:
 
     settings = Settings(
         data_dir=tmp_path / "scoreos_all_vision",
-        ocr_engine="auto",
-        ocr_allow_local_fallback=False,
-        enable_docling=False,
         auto_seed_local_embeddings=False,
     )
     app = create_app(settings_override=settings, use_keyring=False)
@@ -442,17 +464,15 @@ def test_universal_vision_for_all_resource_types(tmp_path: Path) -> None:
 
         def fake_vision(img_path, **_kwargs):
             vision_calls.append(Path(img_path).name)
-            return OCRResult(
+            return VisionPageResult(
                 text=f"Vision read from {Path(img_path).name}",
-                confidence=None,
                 engine="vision:vision-all-model",
-                available=True,
             )
 
         with patch("app.document_processing.worker.transcribe_page_with_vision", side_effect=fake_vision):
             up = client.post(
                 "/api/v1/documents/upload",
-                data={"category": "lecture_notes", "ocr_only": "true"},
+                data={"category": "lecture_notes"},
                 files=[
                     ("files", ("two_page.pdf", pdf_bytes, "application/pdf")),
                     ("files", ("notes.docx", docx_buf.getvalue(), "application/vnd.openxmlformats-officedocument.wordprocessingml.document")),
@@ -465,28 +485,17 @@ def test_universal_vision_for_all_resource_types(tmp_path: Path) -> None:
             doc_ids = [r["document"]["id"] for r in up.json()["results"]]
             assert len(doc_ids) == 5
 
-            deadline = time.time() + 20.0
             for did in doc_ids:
-                while time.time() < deadline:
-                    doc = client.get(f"/api/v1/documents/{did}").json()
-                    if doc["status"] in ("completed", "failed"):
-                        assert doc["status"] == "completed", doc.get("error_message")
-                        pages = client.get(f"/api/v1/documents/{did}/pages").json()
-                        if doc["original_filename"] in ("plain.txt", "notes.md"):
-                            # Pure text/markdown extracts directly without wasting Vision API calls
-                            assert all(p["extraction_method"] == "plain_text" for p in pages), (did, pages)
-                            assert "eigenvalues" in pages[0]["text_content"]
-                        else:
-                            assert all(p["extraction_method"] == "vision" for p in pages), (did, pages)
-                            assert all("Vision read from" in p["text_content"] for p in pages)
-                            assert all(p["preview_url"] for p in pages)
-                        break
-                    time.sleep(0.15)
+                doc = _wait_for_doc(client, did)
+                assert doc["status"] == "completed", doc.get("error_message")
+                pages = client.get(f"/api/v1/documents/{did}/pages").json()
+                if doc["original_filename"] in ("plain.txt", "notes.md"):
+                    assert all(p["extraction_method"] == "plain_text" for p in pages), (did, pages)
+                    assert "eigenvalues" in pages[0]["text_content"]
                 else:
-                    raise AssertionError(f"Timed out waiting for {did}")
+                    assert all(p["extraction_method"] == "vision" for p in pages), (did, pages)
+                    assert all("Vision read from" in p["text_content"] for p in pages)
+                    assert all(p["preview_url"] for p in pages)
 
         # 2 PDF pages + 1 DOCX + 1 PPTX + 1 CSV = 5 Vision calls (plain.txt extracted directly)
         assert len(vision_calls) == 5, vision_calls
-
-
-

@@ -33,7 +33,7 @@ def _wait_doc(client: TestClient, doc_id: str, timeout_s: float = 12.0) -> dict:
 
 def test_multiformat_parsers_and_hybrid_qdrant_retrieval(tmp_path: Path) -> None:
     data_dir = tmp_path / "data"
-    settings = Settings(data_dir=data_dir, ocr_engine="none", enable_docling=False)
+    settings = Settings(data_dir=data_dir)
     app = create_app(settings_override=settings, use_keyring=False)
 
     # Build real DOCX
@@ -122,7 +122,7 @@ def test_multiformat_parsers_and_hybrid_qdrant_retrieval(tmp_path: Path) -> None
             for item in upload.json()["results"]:
                 doc = _wait_doc(client, item["document"]["id"])
                 if doc["original_filename"] == "diagram.png":
-                    # Images require Vision AI when no Vision model or local OCR is configured
+                    # Image files require Vision AI when no Vision model is configured
                     assert doc["status"] == "failed"
                     assert "vision model configured" in (doc["error_message"] or "").lower()
                 else:

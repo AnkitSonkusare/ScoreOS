@@ -31,8 +31,6 @@ def test_normalize_base_url_strips_endpoint_suffixes() -> None:
 def test_pin_ordering_empty_chat_cleanup_and_subject_filter(tmp_path: Path) -> None:
     settings = Settings(
         data_dir=tmp_path / "scoreos_pins",
-        ocr_engine="auto",
-        enable_docling=False,
         auto_seed_local_embeddings=False,
     )
     app = create_app(settings_override=settings, use_keyring=False)
@@ -99,8 +97,6 @@ def test_pin_ordering_empty_chat_cleanup_and_subject_filter(tmp_path: Path) -> N
 def test_fetch_models_preview_and_storage_delete_controls(tmp_path: Path) -> None:
     settings = Settings(
         data_dir=tmp_path / "scoreos_storage",
-        ocr_engine="auto",
-        enable_docling=False,
         auto_seed_local_embeddings=False,
     )
     app = create_app(settings_override=settings, use_keyring=False)
@@ -185,7 +181,7 @@ def test_vision_streaming_and_cloudflare_524_handling(tmp_path: Path) -> None:
     import json
     from contextlib import contextmanager
     from PIL import Image
-    from app.document_processing.ocr.vision_ocr import (
+    from app.document_processing.vision_client import (
         _format_http_error,
         transcribe_page_with_vision,
     )
@@ -240,8 +236,8 @@ def test_vision_streaming_and_cloudflare_524_handling(tmp_path: Path) -> None:
             else:
                 yield _FakeResp(200, lines=sse_lines)
 
-    with patch("app.document_processing.ocr.vision_ocr.httpx.Client", _FakeClient), patch(
-        "app.document_processing.ocr.vision_ocr.time.sleep", return_value=None
+    with patch("app.document_processing.vision_client.httpx.Client", _FakeClient), patch(
+        "app.document_processing.vision_client.time.sleep", return_value=None
     ):
         res = transcribe_page_with_vision(
             img_path,
@@ -261,8 +257,6 @@ def test_stop_all_processes_endpoint(tmp_path: Path) -> None:
 
     settings = Settings(
         data_dir=tmp_path / "scoreos_stop_all",
-        ocr_engine="auto",
-        enable_docling=False,
         auto_seed_local_embeddings=False,
     )
     app = create_app(settings_override=settings, use_keyring=False)
@@ -318,8 +312,6 @@ def test_process_timings_recorded_for_documents_pages_and_jobs(tmp_path: Path) -
 
     settings = Settings(
         data_dir=tmp_path / "scoreos_timings",
-        ocr_engine="auto",
-        enable_docling=False,
         auto_seed_local_embeddings=False,
     )
     app = create_app(settings_override=settings, use_keyring=False)
@@ -356,8 +348,6 @@ def test_contextual_followup_query_enrichment(tmp_path: Path) -> None:
 
     settings = Settings(
         data_dir=tmp_path / "scoreos_ctx_q",
-        ocr_engine="auto",
-        enable_docling=False,
         auto_seed_local_embeddings=False,
     )
     app = create_app(settings_override=settings, use_keyring=False)

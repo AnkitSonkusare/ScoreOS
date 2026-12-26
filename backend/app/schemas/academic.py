@@ -157,3 +157,54 @@ class SubjectOut(ORMBase):
 
 class SubjectDetailOut(SubjectOut):
     units: list[UnitOut] = Field(default_factory=list)
+
+
+class SyllabusUnitDraft(BaseModel):
+    unit_number: int = Field(1, ge=1, le=99)
+    title: str = Field(..., min_length=1, max_length=250)
+    description: str | None = None
+    weightage: float | None = Field(None, ge=0, le=100)
+    topics: list[str] = Field(default_factory=list)
+
+
+class SyllabusDraftOut(BaseModel):
+    subject_id: str | None = None
+    subject_name: str
+    code: str | None = None
+    semester_id: str | None = None
+    credits: float | None = None
+    max_marks: float | None = None
+    internal_marks_max: float | None = None
+    external_marks_max: float | None = None
+    exam_info: str | None = None
+    description: str | None = None
+    document_id: str | None = None
+    document_name: str | None = None
+    document_status: str | None = None
+    parser_used: str = "local_regex"
+    warnings: list[str] = Field(default_factory=list)
+    units: list[SyllabusUnitDraft] = Field(default_factory=list)
+
+
+class SyllabusCommitRequest(BaseModel):
+    subject_id: str | None = None
+    subject_name: str = Field(..., min_length=1, max_length=200)
+    code: str | None = Field(None, max_length=50)
+    semester_id: str | None = None
+    credits: float | None = Field(None, ge=0, le=50)
+    max_marks: float | None = Field(None, ge=0, le=2000)
+    internal_marks_max: float | None = Field(None, ge=0, le=2000)
+    external_marks_max: float | None = Field(None, ge=0, le=2000)
+    exam_info: str | None = None
+    description: str | None = None
+    document_id: str | None = None
+    units: list[SyllabusUnitDraft] = Field(default_factory=list)
+
+
+class SyllabusCommitResult(BaseModel):
+    subject_id: str
+    subject_name: str
+    created_subject: bool
+    units_added: int
+    topics_added: int
+    document_id: str | None = None

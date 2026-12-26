@@ -170,10 +170,10 @@ export function TopLiquidDock({
         aria-label="Primary navigation"
         className="pointer-events-auto liquid-glass flex h-[54px] max-w-full items-center gap-1.5 sm:gap-2 rounded-full px-2.5 sm:px-3"
       >
-        {/* Left: Brand Logo → Dashboard (original homepage) */}
+        {/* Left: Brand Logo → Permanent ScoreOS Home Page */}
         <button
           onClick={() => navigate("/")}
-          title="ScoreOS Dashboard"
+          title="ScoreOS Home"
           className="flex items-center gap-2 rounded-full pl-1 pr-2.5 py-1 hover:bg-[var(--glass-icon-hover)] transition-colors cursor-pointer shrink-0"
         >
           <ScoreOSLogoMark className="h-8 w-8 ring-1 ring-[var(--border-default)] shadow-[0_2px_8px_rgba(15,23,42,0.2)]" />

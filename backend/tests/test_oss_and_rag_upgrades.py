@@ -78,8 +78,6 @@ def test_contextual_embed_text_header() -> None:
 def test_from_note_quick_search_content_delete_subject_cleanup_and_syllabus_gap(tmp_path: Path) -> None:
     settings = Settings(
         data_dir=tmp_path / "scoreos_oss",
-        ocr_engine="auto",
-        enable_docling=False,
         auto_seed_local_embeddings=False,
         serve_frontend=False,
     )

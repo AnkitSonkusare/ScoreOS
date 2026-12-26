@@ -11,6 +11,7 @@ from __future__ import annotations
 import logging
 import shutil
 import subprocess
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
@@ -281,22 +282,43 @@ def run_vision_on_page_images(
     jobs: list[tuple[int, int, Path, int]],
     *,
     pages: list[ParsedPage],
-    vision_ocr_fn: Any,
+    vision_fn: Any,
     warnings: list[str],
     on_progress: Any = None,
     total_pages: int = 0,
     cancel_event: Any = None,
     vision_max_workers: int = 3,
+    fallback_texts: dict[int, str] | None = None,
+    fallback_method: str = "pdf_text",
 ) -> tuple[bool, str | None]:
-    """Runs Vision AI across all rendered page images (parallel for cloud, sequential for local)."""
-    if not jobs or vision_ocr_fn is None:
+    """Runs Vision AI across rendered page images with automatic text fallback if Vision fails."""
+    if not jobs or vision_fn is None:
         return False, None
 
     workers = max(1, min(int(vision_max_workers or 1), len(jobs)))
     completed_count = 0
-    ocr_used = False
-    ocr_engine_used: str | None = None
+    vision_used = False
+    vision_engine_used: str | None = None
     t_total = total_pages or len(pages)
+    state_lock = threading.Lock()
+
+    def _emit_parsed_status(parsed_page_num: int) -> None:
+        if not on_progress or t_total <= 0:
+            return
+        if completed_count >= t_total:
+            msg = f"Parsed all {t_total} page(s) ({t_total}/{t_total})"
+        else:
+            msg = f"Parsed page {parsed_page_num} ({completed_count}/{t_total} done)"
+        pct = 28 + int((completed_count / max(1, t_total)) * 32)
+        try:
+            on_progress(completed_count, t_total, message=msg, progress=pct)
+        except TypeError:
+            try:
+                on_progress(completed_count, t_total)
+            except Exception:
+                pass
+        except Exception:
+            pass
 
     def _run_one(item: tuple[int, int, Path, int]):
         list_idx, pnum, img_path, prep_ms = item
@@ -304,7 +326,7 @@ def run_vision_on_page_images(
             return list_idx, pnum, img_path, prep_ms, None, 0
         t_v = time.monotonic()
         try:
-            res = vision_ocr_fn(img_path)
+            res = vision_fn(img_path)
             return list_idx, pnum, img_path, prep_ms, res, int((time.monotonic() - t_v) * 1000)
         finally:
             try:
@@ -312,31 +334,45 @@ def run_vision_on_page_images(
             except OSError:
                 pass
 
-    def _apply(list_idx: int, pnum: int, prep_ms: int, ocr_res: Any, vision_ms: int) -> None:
-        nonlocal ocr_used, ocr_engine_used, completed_count
-        completed_count += 1
+    def _apply(list_idx: int, pnum: int, prep_ms: int, vision_res: Any, vision_ms: int) -> None:
+        nonlocal vision_used, vision_engine_used, completed_count
+        with state_lock:
+            completed_count += 1
         pg = pages[list_idx]
         pg.duration_ms = prep_ms + vision_ms
-        if ocr_res is None:
+        if vision_res is None:
             return
-        if ocr_res.text:
-            pg.text_content = ocr_res.text
+        if vision_res.text:
+            pg.text_content = vision_res.text
             pg.extraction_method = "vision"
-            pg.ocr_confidence = ocr_res.confidence
+            pg.ocr_confidence = vision_res.confidence
             pg.error_message = None
-            ocr_used = True
-            ocr_engine_used = ocr_res.engine
+            vision_used = True
+            vision_engine_used = vision_res.engine
+            if vision_res.warning:
+                note = f"Page {pnum}: {vision_res.warning}"
+                if note not in warnings:
+                    warnings.append(note)
         else:
-            pg.extraction_method = "vision"
-            if ocr_res.warning:
-                pg.error_message = ocr_res.warning
-                if ocr_res.warning not in " ".join(warnings):
-                    warnings.append(f"Page {pnum}: {ocr_res.warning}")
-        if on_progress and t_total > 0:
-            try:
-                on_progress(completed_count, t_total)
-            except Exception:
-                pass
+            # Automatic fallback to direct extracted text when Vision AI is unavailable / fails
+            fb_text = (fallback_texts or {}).get(list_idx, "").strip()
+            if fb_text:
+                pg.text_content = fb_text
+                pg.extraction_method = fallback_method
+                pg.error_message = None
+                note = (
+                    f"Page {pnum}: Vision AI unavailable ({vision_res.warning or 'empty response'}); "
+                    "extracted embedded text directly."
+                )
+                if note not in warnings:
+                    warnings.append(note)
+            else:
+                pg.extraction_method = "vision"
+                if vision_res.warning:
+                    pg.error_message = vision_res.warning
+                    if vision_res.warning not in " ".join(warnings):
+                        warnings.append(f"Page {pnum}: {vision_res.warning}")
+        _emit_parsed_status(pnum)
 
     def _cleanup_leftovers() -> None:
         for _, _, leftover_path, _ in jobs:
@@ -350,8 +386,8 @@ def run_vision_on_page_images(
             if cancel_event is not None and cancel_event.is_set():
                 _cleanup_leftovers()
                 raise InterruptedError("Stopped by user")
-            list_idx, pnum, _path, prep_ms, ocr_res, vision_ms = _run_one(item)
-            _apply(list_idx, pnum, prep_ms, ocr_res, vision_ms)
+            list_idx, pnum, _path, prep_ms, vision_res, vision_ms = _run_one(item)
+            _apply(list_idx, pnum, prep_ms, vision_res, vision_ms)
     else:
         with ThreadPoolExecutor(max_workers=workers) as ex:
             futs = [ex.submit(_run_one, item) for item in jobs]
@@ -361,10 +397,10 @@ def run_vision_on_page_images(
                         pending_fut.cancel()
                     _cleanup_leftovers()
                     raise InterruptedError("Stopped by user")
-                list_idx, pnum, _path, prep_ms, ocr_res, vision_ms = fut.result()
-                _apply(list_idx, pnum, prep_ms, ocr_res, vision_ms)
+                list_idx, pnum, _path, prep_ms, vision_res, vision_ms = fut.result()
+                _apply(list_idx, pnum, prep_ms, vision_res, vision_ms)
 
     if cancel_event is not None and cancel_event.is_set():
         raise InterruptedError("Stopped by user")
 
-    return ocr_used, ocr_engine_used
+    return vision_used, vision_engine_used

@@ -89,8 +89,8 @@ def serialize_document(db: Session, doc: Document, subject_map: dict[str, str] |
         status=doc.status,
         progress=doc.progress,
         embedding_status=doc.embedding_status,
-        ocr_used=doc.ocr_used,
-        ocr_engine=doc.ocr_engine,
+        vision_used=doc.ocr_used,
+        vision_engine=doc.ocr_engine,
         error_message=doc.error_message,
         warnings=warnings if isinstance(warnings, list) else [],
         metadata=metadata if isinstance(metadata, dict) else {},
@@ -163,7 +163,6 @@ async def upload_documents(
     unit_id: str | None = None,
     topic_id: str | None = None,
     category: str = "lecture_notes",
-    ocr_only: bool = False,
 ) -> DocumentUploadResponse:
     if subject_id and not db.query(Subject).filter(Subject.id == subject_id).first():
         raise NotFoundError("Subject", subject_id)
@@ -233,10 +232,10 @@ async def upload_documents(
 
         job = ProcessingJob(
             document_id=doc.id,
-            job_type="ocr_only" if ocr_only else "ingest",
+            job_type="ingest",
             status="queued",
             progress=0,
-            stage_message="Queued for OCR only" if ocr_only else "Queued for extraction",
+            stage_message="Queued for extraction",
         )
         db.add(job)
         log_activity(
@@ -416,13 +415,7 @@ async def reprocess_document(
         status="queued",
         progress=0,
         stage_message=(
-            "Queued for Vision/OCR only (skipping chunking & embeddings)"
-            if job_type == "ocr_only"
-            else (
-                "Queued for Vision AI handwriting OCR"
-                if job_type == "vision_ocr"
-                else ("Queued for embedding" if job_type == "embed_only" else "Queued for reprocessing")
-            )
+            "Queued for embedding" if job_type == "embed_only" else "Queued for reprocessing"
         ),
     )
     db.add(job)
@@ -505,7 +498,7 @@ def get_document_pages(db: Session, document_id: str) -> list[DocumentPageOut]:
                 tables=tables,
                 preview_url=preview_url,
                 extraction_method=p.extraction_method,
-                ocr_confidence=p.ocr_confidence,
+                confidence=p.ocr_confidence,
                 has_images=p.has_images,
                 has_tables=p.has_tables,
                 duration_ms=p.duration_ms,

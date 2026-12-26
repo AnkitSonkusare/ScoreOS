@@ -139,7 +139,7 @@ def build_default_registry() -> ModuleRegistry:
         ModuleManifest(
             id="document_library",
             name="Document Library & Engine",
-            description="Local document vault with native extraction, table/image parsing, OCR hooks, chunking, and processing queue.",
+            description="Local document vault with Vision-first extraction, automatic text fallback, chunking, and processing queue.",
             category="core",
             phase=1,
             is_core=True,

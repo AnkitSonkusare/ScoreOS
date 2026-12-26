@@ -4,6 +4,9 @@ import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 import { ErrorBoundary } from "@/components/common/ErrorBoundary";
 import { AppShell } from "@/layouts/AppShell";
 
+const HomePage = lazy(() =>
+  import("@/modules/home/HomePage").then((m) => ({ default: m.HomePage }))
+);
 const DashboardPage = lazy(() =>
   import("@/modules/dashboard/DashboardPage").then((m) => ({ default: m.DashboardPage }))
 );
@@ -53,8 +56,9 @@ export default function App() {
           <Suspense fallback={<RouteLoadingState />}>
             <Routes>
               <Route element={<AppShell />}>
-                <Route path="/" element={<DashboardPage />} />
+                <Route path="/" element={<HomePage />} />
                 <Route path="/home" element={<Navigate to="/" replace />} />
+                <Route path="/dashboard" element={<DashboardPage />} />
                 <Route path="/workspace" element={<WorkspacePage />} />
                 <Route path="/workspace/:subjectId" element={<SubjectDetailPage />} />
                 <Route path="/library" element={<LibraryPage />} />

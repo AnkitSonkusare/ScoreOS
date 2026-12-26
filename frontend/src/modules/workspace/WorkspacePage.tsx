@@ -2,7 +2,8 @@ import { useEffect, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { motion } from "framer-motion";
-import { ArrowUpRight, BookOpen, Calendar, FolderOpen, Plus, Search, Trash2 } from "lucide-react";
+import { ArrowUpRight, BookOpen, Calendar, FileUp, FolderOpen, Plus, Search, Trash2 } from "lucide-react";
+import { ImportSyllabusModal } from "@/components/workspace/ImportSyllabusModal";
 import { Button } from "@/components/ui/Button";
 import { Input, Label, Select, Textarea } from "@/components/ui/FormControls";
 import { ConfirmDialog, Modal } from "@/components/ui/Overlay";
@@ -31,6 +32,7 @@ export function WorkspacePage() {
   const [search, setSearch] = useState("");
   const [semesterFilter, setSemesterFilter] = useState<string>("all");
   const [createOpen, setCreateOpen] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
   const [semesterModalOpen, setSemesterModalOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<Subject | null>(null);
 
@@ -159,7 +161,10 @@ export function WorkspacePage() {
             Dedicated folios for every subject, syllabus hierarchy, and exam date.
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <Button variant="secondary" size="sm" onClick={() => setImportOpen(true)}>
+            <FileUp className="h-3.5 w-3.5" /> Import Syllabus
+          </Button>
           <Button variant="secondary" size="sm" onClick={() => setSemesterModalOpen(true)}>
             <Calendar className="h-3.5 w-3.5" /> Add Semester
           </Button>
@@ -443,6 +448,14 @@ export function WorkspacePage() {
           </label>
         </div>
       </Modal>
+
+      <ImportSyllabusModal
+        open={importOpen}
+        onClose={() => setImportOpen(false)}
+        semesters={semesters}
+        subjects={subjects}
+        defaultSemesterId={semesterFilter !== "all" ? semesterFilter : undefined}
+      />
 
       <ConfirmDialog
         open={!!deleteTarget}

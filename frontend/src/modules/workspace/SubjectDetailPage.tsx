@@ -9,12 +9,14 @@ import {
   Circle,
   Clock,
   Edit3,
+  FileUp,
   MessageSquareText,
   Plus,
   Trash2,
   Upload,
 } from "lucide-react";
 import { FileTypeIcon, ProcessingStatusBadge, TopicStatusBadge } from "@/components/common/StatusIndicators";
+import { ImportSyllabusModal } from "@/components/workspace/ImportSyllabusModal";
 import { Button } from "@/components/ui/Button";
 import { Input, Label, Select, Textarea } from "@/components/ui/FormControls";
 import { ConfirmDialog, Modal } from "@/components/ui/Overlay";
@@ -48,6 +50,7 @@ export function SubjectDetailPage() {
   const initialTab = (searchParams.get("tab") as TabId) || "overview";
   const [tab, setTab] = useState<TabId>(initialTab);
   const [editOpen, setEditOpen] = useState(false);
+  const [importSyllabusOpen, setImportSyllabusOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [unitModalOpen, setUnitModalOpen] = useState(false);
   const [editingUnit, setEditingUnit] = useState<SyllabusUnit | null>(null);
@@ -515,25 +518,34 @@ export function SubjectDetailPage() {
             <div>
               <h3 className="text-[14.5px] font-semibold">Syllabus Units & Topics</h3>
               <p className="text-[12px] text-[var(--text-secondary)]">
-                Structure units and topics manually. Click any topic status icon to cycle progress.
+                Import a syllabus file or add units and topics manually. Click any topic status icon to cycle progress.
               </p>
             </div>
-            <Button
-              variant="primary"
-              size="sm"
-              onClick={() => {
-                setEditingUnit(null);
-                setUnitForm({
-                  unit_number: String(subject.units.length + 1),
-                  title: "",
-                  description: "",
-                  weightage: "",
-                });
-                setUnitModalOpen(true);
-              }}
-            >
-              <Plus className="h-3.5 w-3.5" /> Add Unit
-            </Button>
+            <div className="flex items-center gap-2 shrink-0">
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => setImportSyllabusOpen(true)}
+              >
+                <FileUp className="h-3.5 w-3.5" /> Import Syllabus
+              </Button>
+              <Button
+                variant="primary"
+                size="sm"
+                onClick={() => {
+                  setEditingUnit(null);
+                  setUnitForm({
+                    unit_number: String(subject.units.length + 1),
+                    title: "",
+                    description: "",
+                    weightage: "",
+                  });
+                  setUnitModalOpen(true);
+                }}
+              >
+                <Plus className="h-3.5 w-3.5" /> Add Unit
+              </Button>
+            </div>
           </div>
 
           {subject.units.length === 0 ? (
@@ -946,6 +958,19 @@ export function SubjectDetailPage() {
           </div>
         </div>
       </Modal>
+
+      <ImportSyllabusModal
+        open={importSyllabusOpen}
+        onClose={() => setImportSyllabusOpen(false)}
+        semesters={semesters}
+        defaultSubjectId={subject.id}
+        defaultSubjectName={subject.name}
+        defaultSemesterId={subject.semester_id || undefined}
+        onSuccess={() => {
+          queryClient.invalidateQueries({ queryKey: ["subject", subjectId] });
+          queryClient.invalidateQueries({ queryKey: ["documents", { subject_id: subjectId }] });
+        }}
+      />
 
       <ConfirmDialog
         open={deleteOpen}

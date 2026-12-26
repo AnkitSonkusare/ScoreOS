@@ -7,7 +7,7 @@ The current open-source release is the **Base Version (Phase 0 & Phase 1)**:
 - Academic Workspace (semesters, subjects, syllabus units & topics)
 - Document Library & Vision AI Pipeline (all resource pages converted to images via `pypdfium2`/Pillow/optional LibreOffice and read by Vision AI)
 - Local Hybrid RAG (`SQLite FTS5` + `Qdrant Local` + optional offline `multilingual-e5-small`)
-- Grounded AI Study Chat (multi-provider, streaming SSE, citations, syllabus-gap ask-first, opt-in web search, Save as Note)
+- Grounded AI Study Chat (multi-provider, streaming SSE, citations, syllabus-gap ask-first, Save as Note)
 - Module Manager & Local Settings
 
 Future modules (PYQ Intelligence, Exam Simulator, Answer Evaluation, Mistake Memory, Marks Analytics, Marks Prediction, Smart Revision, Study Planner, Knowledge Graph, PDF Studio) are tracked as roadmap slots inside the Module Manager.

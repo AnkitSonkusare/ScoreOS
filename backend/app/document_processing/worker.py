@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 
 from sqlalchemy.orm import Session
 
+from app.ai.providers.capabilities import check_model_image_capability
 from app.core.config import Settings
 from app.core.events import event_hub
 from app.core.secrets import SecretStore
@@ -18,12 +19,10 @@ from app.document_processing.chunking.semantic_chunker import chunk_pages
 from app.document_processing.indexing.indexer import (
     embed_document_chunks,
     replace_extracted_content,
-    replace_extracted_pages_only,
 )
-from app.document_processing.ocr.provider import UnavailableOCRProvider, get_ocr_provider
-from app.document_processing.ocr.vision_ocr import transcribe_page_with_vision
 from app.document_processing.parsers.factory import parse_document
 from app.document_processing.validators import resolve_safe_child
+from app.document_processing.vision_client import VisionPageResult, transcribe_page_with_vision
 from app.models.chat import AIProviderConfig
 from app.models.document import Document, ProcessingJob
 from app.models.system import ActivityLog
@@ -346,23 +345,18 @@ class ProcessingWorker:
                 await self._update_state(
                     db, job, doc, status="extracting", progress=20, message="Opening document and reading pages…"
                 )
-                ocr_provider = (
-                    get_ocr_provider(self._settings.ocr_engine)
-                    if self._settings.ocr_allow_local_fallback
-                    else UnavailableOCRProvider()
-                )
-                vision_ocr_fn = None
+                vision_fn = None
                 vision_state: dict[str, object] = {"failures": 0, "disabled": False, "last_error": None}
                 vision_state_lock = threading.Lock()
                 vision_max_workers = 1
-                engine_label = (
-                    f"Vision + {ocr_provider.name} (local)"
-                    if ocr_provider.is_available
-                    else "Vision AI (not configured)"
-                )
+                engine_label = "Direct text extraction (no Vision model)"
+                vision_capability_note: str | None = None
 
-                # Vision-only page-by-page pipeline: route uploaded resources directly to the Vision (Image) slot.
-                # OCR slot & local OCR are disabled unless ocr_allow_local_fallback is explicitly turned on.
+                # Vision-first pipeline: check primary Image/Vision provider + optional user fallback provider.
+                # For each candidate, verify image capability FIRST; if a provider lacks vision or fails
+                # at runtime, automatically try the user's Vision fallback before direct embedded text extraction.
+                from app.services.chat_service import get_fallback_provider
+
                 img_prov = (
                     db.query(AIProviderConfig)
                     .filter(
@@ -372,109 +366,140 @@ class ProcessingWorker:
                     )
                     .first()
                 )
-                chat_prov = (
-                    db.query(AIProviderConfig)
-                    .filter(
-                        AIProviderConfig.is_default_chat.is_(True),
-                        AIProviderConfig.is_enabled.is_(True),
-                        AIProviderConfig.chat_model.isnot(None),
-                    )
-                    .first()
-                    if job.job_type in ("vision_ocr", "ocr_only")
-                    else None
+                fb_img_prov = get_fallback_provider(
+                    db, "image", exclude_id=img_prov.id if img_prov else None
                 )
-                chosen_prov = img_prov or chat_prov
-                chosen_model = (
-                    img_prov.image_model
-                    if img_prov
-                    else (chat_prov.chat_model if chat_prov else None)
-                )
+                vision_raw_candidates: list[AIProviderConfig] = []
+                if img_prov is not None and img_prov.image_model:
+                    vision_raw_candidates.append(img_prov)
+                if fb_img_prov is not None and fb_img_prov.image_model:
+                    vision_raw_candidates.append(fb_img_prov)
 
-                if chosen_prov is None or not chosen_model:
-                    if job.job_type in ("vision_ocr", "ocr_only") and not ocr_provider.is_available:
-                        raise RuntimeError(
-                            "No Vision model configured. Assign an Image / Vision model in Settings → AI Providers."
-                        )
-                else:
-                    v_base_url = str(chosen_prov.base_url)
-                    v_model = str(chosen_model)
-                    v_name = str(chosen_prov.name)
-                    v_provider_type = str(chosen_prov.provider_type)
-                    v_key = self._secret_store.decrypt(chosen_prov.encrypted_api_key)
-                    is_local_ocr = bool(
-                        chosen_prov.is_local or chosen_prov.provider_type in ("ollama", "lm_studio")
+                verified_candidates: list[dict[str, object]] = []
+                skipped_reasons: list[str] = []
+                for idx_c, cand in enumerate(vision_raw_candidates):
+                    c_base_url = str(cand.base_url)
+                    c_model = str(cand.image_model)
+                    c_name = str(cand.name)
+                    c_provider_type = str(cand.provider_type)
+                    c_key = self._secret_store.decrypt(cand.encrypted_api_key)
+                    c_local = bool(cand.is_local or cand.provider_type in ("ollama", "lm_studio"))
+
+                    await self._update_state(
+                        db,
+                        job,
+                        doc,
+                        status="extracting",
+                        progress=16,
+                        message=(
+                            f"Checking image capability for {c_model}…"
+                            if idx_c == 0
+                            else f"Primary unavailable — checking fallback {c_model}…"
+                        ),
                     )
-                    # Run up to 3 cloud Vision pages concurrently (~3-5x faster); keep local Ollama sequential
-                    vision_max_workers = 1 if is_local_ocr else 3
-                    # Give Vision models a generous 5-minute (300s) per-page window so dense math/diagrams never time out prematurely
-                    v_timeout = max(int(chosen_prov.timeout_seconds or 300), 300)
-                    allow_local = self._settings.ocr_allow_local_fallback
+                    cap = await asyncio.to_thread(
+                        check_model_image_capability,
+                        base_url=c_base_url,
+                        api_key=c_key,
+                        model=c_model,
+                        provider_type=c_provider_type,
+                    )
+                    if cap.capable is False:
+                        skipped_reasons.append(f"'{c_model}' ({c_name}): {cap.reason}")
+                        logger.info(
+                            "Skipping Vision candidate %s (%s) for %s: %s",
+                            c_model,
+                            c_name,
+                            doc.original_filename,
+                            cap.reason,
+                        )
+                        continue
+                    verified_candidates.append(
+                        {
+                            "base_url": c_base_url,
+                            "model": c_model,
+                            "name": c_name,
+                            "provider_type": c_provider_type,
+                            "api_key": c_key,
+                            "is_local": c_local,
+                            "timeout": max(int(cand.timeout_seconds or 300), 300),
+                            "failures": 0,
+                            "disabled": False,
+                            "last_error": None,
+                        }
+                    )
+
+                if not verified_candidates and skipped_reasons:
+                    vision_fn = None
+                    engine_label = "Direct text extraction (model is text-only)"
+                    verb = "does not support" if len(skipped_reasons) == 1 else "do not support"
+                    vision_capability_note = (
+                        f"Vision AI skipped because configured model {verb} image input "
+                        f"({'; '.join(skipped_reasons)}) — extracted embedded text directly."
+                    )
+                elif verified_candidates:
+                    primary_cand = verified_candidates[0]
+                    if skipped_reasons:
+                        vision_capability_note = (
+                            f"Primary Vision skipped ({'; '.join(skipped_reasons)}); "
+                            f"switched to fallback '{primary_cand['name']} · {primary_cand['model']}'."
+                        )
+                    vision_max_workers = 1 if bool(primary_cand["is_local"]) else 3
                     engine_label = (
-                        f"Local Vision: {v_name} · {v_model}"
-                        if is_local_ocr
-                        else f"Vision: {v_name} · {v_model}"
+                        f"Local Vision: {primary_cand['name']} · {primary_cand['model']}"
+                        if bool(primary_cand["is_local"])
+                        else f"Vision: {primary_cand['name']} · {primary_cand['model']}"
                     )
 
-                    def _cloud_ocr(img_path):
-                        from app.document_processing.ocr.provider import OCRResult
-
+                    def _call_vision(img_path):
                         if cancel_event.is_set():
                             raise InterruptedError("Stopped by user")
 
-                        # 2-strike fail-fast circuit breaker (thread-safe across parallel Vision workers)
-                        with vision_state_lock:
-                            is_disabled = bool(vision_state["disabled"])
-                            last_err_snap = vision_state["last_error"]
-                        if is_disabled:
-                            if allow_local and ocr_provider.is_available:
-                                local_res = ocr_provider.extract_text(img_path)
-                                local_res.warning = (
-                                    f"Vision AI was unavailable; using local {ocr_provider.name}."
-                                )
-                                return local_res
-                            return OCRResult(
-                                text="",
-                                confidence=None,
-                                engine=f"vision:{v_model}",
-                                available=True,
-                                warning=(
-                                    f"Vision AI ({v_name} · {v_model}) stopped after 2 consecutive failures: "
-                                    f"{last_err_snap}"
-                                ),
-                            )
-
-                        res = transcribe_page_with_vision(
-                            img_path,
-                            base_url=v_base_url,
-                            api_key=v_key,
-                            model=v_model,
-                            timeout_seconds=v_timeout,
-                            provider_type=v_provider_type,
-                            cancel_event=cancel_event,
-                        )
-                        if cancel_event.is_set():
-                            raise InterruptedError("Stopped by user")
-                        if res.text:
+                        last_res: VisionPageResult | None = None
+                        for c_info in verified_candidates:
                             with vision_state_lock:
-                                vision_state["failures"] = 0
-                            return res
+                                if bool(c_info["disabled"]):
+                                    continue
 
+                            res = transcribe_page_with_vision(
+                                img_path,
+                                base_url=str(c_info["base_url"]),
+                                api_key=c_info["api_key"],  # type: ignore[arg-type]
+                                model=str(c_info["model"]),
+                                timeout_seconds=int(c_info["timeout"]),
+                                provider_type=str(c_info["provider_type"]),
+                                cancel_event=cancel_event,
+                            )
+                            if cancel_event.is_set():
+                                raise InterruptedError("Stopped by user")
+                            if res.text:
+                                with vision_state_lock:
+                                    c_info["failures"] = 0
+                                    vision_state["failures"] = 0
+                                return res
+
+                            last_res = res
+                            with vision_state_lock:
+                                c_info["failures"] = int(c_info["failures"]) + 1
+                                c_info["last_error"] = res.warning or "Vision AI returned empty text."
+                                if res.image_unsupported or int(c_info["failures"]) >= 2:
+                                    c_info["disabled"] = True
+                                vision_state["last_error"] = c_info["last_error"]
+                                if all(bool(x["disabled"]) for x in verified_candidates):
+                                    vision_state["disabled"] = True
+                            # Continue immediately to user's fallback Vision candidate if available!
+
+                        if last_res is not None:
+                            return last_res
                         with vision_state_lock:
-                            vision_state["failures"] = int(vision_state["failures"]) + 1
-                            vision_state["last_error"] = res.warning or "Vision AI returned empty text."
-                            if int(vision_state["failures"]) >= 2:
-                                vision_state["disabled"] = True
+                            last_err_snap = vision_state["last_error"]
+                        return VisionPageResult(
+                            text="",
+                            engine=f"vision:{primary_cand['model']}",
+                            warning=f"Vision AI stopped: {last_err_snap}",
+                        )
 
-                        if allow_local and ocr_provider.is_available:
-                            local_res = ocr_provider.extract_text(img_path)
-                            if local_res.text:
-                                local_res.warning = (
-                                    f"Vision AI unavailable ({res.warning}); switched to local {ocr_provider.name}."
-                                )
-                                return local_res
-                        return res
-
-                    vision_ocr_fn = _cloud_ocr
+                    vision_fn = _call_vision
 
                 await self._update_state(
                     db,
@@ -495,11 +520,17 @@ class ProcessingWorker:
                 snap_emb_status = str(doc.embedding_status)
                 snap_engine_label = engine_label
 
-                def _emit_page_progress(current_page: int, total_pages: int) -> None:
+                def _emit_page_progress(
+                    current_page: int,
+                    total_pages: int,
+                    *,
+                    message: str | None = None,
+                    progress: int | None = None,
+                ) -> None:
                     if extraction_done.is_set() or self._stopping:
                         return
-                    pct = 20 + int((current_page / max(1, total_pages)) * 38)
-                    msg = f"Reading page {current_page} of {total_pages}…"
+                    pct = progress if progress is not None else 20 + int((current_page / max(1, total_pages)) * 38)
+                    msg = message or f"Reading page {current_page} of {total_pages}…"
                     asyncio.run_coroutine_threadsafe(
                         event_hub.broadcast(
                             "job.updated",
@@ -528,12 +559,8 @@ class ProcessingWorker:
                         document_id=doc.id,
                         data_dir=self._settings.data_dir,
                         assets_dir=self._settings.extracted_assets_dir,
-                        ocr_provider=ocr_provider,
-                        enable_docling=self._settings.enable_docling,
                         on_progress=_emit_page_progress,
-                        vision_ocr_fn=vision_ocr_fn,
-                        force_vision_all_pages=True,
-                        smart_vision_hybrid=False,
+                        vision_fn=vision_fn,
                         cancel_event=cancel_event,
                         vision_max_workers=vision_max_workers,
                     )
@@ -543,55 +570,26 @@ class ProcessingWorker:
                 if cancel_event.is_set():
                     raise InterruptedError("Stopped by user")
 
-                # Fail loudly & honestly if Vision AI is missing or died with 0 words (never fake completion)
-                if (
-                    vision_ocr_fn is None
-                    and not ocr_provider.is_available
-                    and doc.file_ext in ("pdf", "png", "jpg", "jpeg", "webp")
-                    and parsed.word_count == 0
-                ):
-                    raise RuntimeError(
-                        "No Vision model configured. ScoreOS converts every resource page to an image for Vision AI — "
-                        "assign an Image / Vision model in Settings → AI Providers."
-                    )
+                if vision_capability_note and vision_capability_note not in parsed.warnings:
+                    parsed.warnings.insert(0, vision_capability_note)
 
-                if (
-                    vision_ocr_fn is not None
-                    and bool(vision_state["disabled"])
-                    and not self._settings.ocr_allow_local_fallback
-                    and parsed.word_count == 0
-                ):
-                    raise RuntimeError(
-                        f"Vision model failed ({engine_label}): {vision_state['last_error']}"
-                    )
-
-                if job.job_type == "ocr_only":
-                    replace_extracted_pages_only(db, doc, parsed, vector_store=self._vector_store)
-                    stage_summary = (
-                        f"Vision reading complete — {doc.word_count} word(s) across {doc.page_count} page(s) "
-                        "(chunking & embeddings skipped)"
-                    )
-                    await self._update_state(
-                        db,
-                        job,
-                        doc,
-                        status="completed",
-                        progress=100,
-                        message=stage_summary,
-                        engine_label=engine_label,
-                    )
-                    db.add(
-                        ActivityLog(
-                            event_type="document_ocr_only",
-                            entity_type="document",
-                            entity_id=doc.id,
-                            subject_id=doc.subject_id,
-                            title=f"Vision reading completed for {doc.original_filename}",
-                            detail=stage_summary,
+                # Fail honestly only when zero readable text could be extracted by Vision OR direct fallback
+                if parsed.word_count == 0 and doc.file_ext in ("pdf", "png", "jpg", "jpeg", "webp"):
+                    if vision_capability_note:
+                        raise RuntimeError(
+                            f"{vision_capability_note} No embedded text was found in this file, so assign a "
+                            "vision-capable model in Settings → AI Providers."
                         )
-                    )
-                    db.commit()
-                    return
+                    if vision_fn is None:
+                        raise RuntimeError(
+                            "No Vision model configured and no embedded text found in this file. "
+                            "Assign an Image / Vision model in Settings → AI Providers."
+                        )
+                    if bool(vision_state["disabled"]):
+                        raise RuntimeError(
+                            f"Vision model failed ({engine_label}) and no embedded text was found: "
+                            f"{vision_state['last_error']}"
+                        )
 
                 await self._update_state(
                     db,

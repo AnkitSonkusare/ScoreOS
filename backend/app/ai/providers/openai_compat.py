@@ -171,6 +171,55 @@ async def test_connection(
     }
 
 
+async def complete_chat_text(
+    *,
+    base_url: str,
+    api_key: str | None,
+    provider_type: str,
+    model: str,
+    messages: list[dict[str, Any]],
+    temperature: float = 0.2,
+    max_tokens: int = 380,
+    timeout_seconds: int = 18,
+) -> str:
+    """Fast non-streaming helper (used for rolling conversation memory compaction)."""
+    endpoint = _chat_endpoint(base_url)
+    headers = _build_headers(api_key, provider_type)
+    payload: dict[str, Any] = {
+        "model": model,
+        "messages": messages,
+        "temperature": temperature,
+        "max_tokens": max_tokens,
+        "stream": False,
+        "reasoning_effort": "none",
+    }
+    async with httpx.AsyncClient(timeout=httpx.Timeout(timeout_seconds, connect=8.0)) as client:
+        for attempt in range(2):
+            resp = await client.post(endpoint, headers=headers, json=payload)
+            if resp.status_code >= 400:
+                detail = resp.text[:300]
+                low = detail.lower()
+                if (
+                    attempt == 0
+                    and resp.status_code in (400, 422)
+                    and "reasoning_effort" in payload
+                    and any(t in low for t in ("reasoning", "unknown", "unrecognized", "extra"))
+                ):
+                    payload.pop("reasoning_effort", None)
+                    continue
+                raise AIProviderError(f"HTTP {resp.status_code}: {detail}")
+            data = resp.json()
+            choices = data.get("choices") or []
+            if not choices:
+                return ""
+            msg = choices[0].get("message") or {}
+            raw = msg.get("content", "")
+            if isinstance(raw, list):
+                return " ".join(str(p.get("text", "")) for p in raw if isinstance(p, dict)).strip()
+            return str(raw or "").strip()
+    return ""
+
+
 async def stream_chat_completion(
     *,
     base_url: str,

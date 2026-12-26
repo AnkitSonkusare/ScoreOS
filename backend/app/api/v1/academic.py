@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, Depends, File, Form, Query, UploadFile, status
 from sqlalchemy.orm import Session
 
 from app.api.deps import AppContext, get_ctx
@@ -13,6 +13,9 @@ from app.schemas.academic import (
     SubjectDetailOut,
     SubjectOut,
     SubjectUpdate,
+    SyllabusCommitRequest,
+    SyllabusCommitResult,
+    SyllabusDraftOut,
     TopicCreate,
     TopicOut,
     TopicUpdate,
@@ -20,7 +23,7 @@ from app.schemas.academic import (
     UnitOut,
     UnitUpdate,
 )
-from app.services import academic_service
+from app.services import academic_service, syllabus_import_service
 
 router = APIRouter(tags=["academic"])
 
@@ -59,6 +62,40 @@ def list_subjects(
 @router.post("/subjects", response_model=SubjectOut, status_code=status.HTTP_201_CREATED)
 def create_subject(payload: SubjectCreate, db: Session = Depends(get_db)) -> SubjectOut:
     return academic_service.create_subject(db, payload)
+
+
+@router.post("/subjects/import-syllabus/parse", response_model=SyllabusDraftOut)
+async def parse_syllabus_import(
+    file: UploadFile | None = File(None),
+    text: str | None = Form(None),
+    document_id: str | None = Form(None),
+    subject_id: str | None = Form(None),
+    semester_id: str | None = Form(None),
+    db: Session = Depends(get_db),
+    ctx: AppContext = Depends(get_ctx),
+) -> SyllabusDraftOut:
+    return await syllabus_import_service.parse_syllabus_to_draft(
+        db,
+        file=file,
+        pasted_text=text,
+        document_id=document_id or None,
+        subject_id=subject_id or None,
+        semester_id=semester_id or None,
+        settings=ctx.settings,
+        vector_store=ctx.vector_store,
+        secret_store=ctx.secret_store,
+    )
+
+
+@router.post("/subjects/import-syllabus/commit", response_model=SyllabusCommitResult)
+def commit_syllabus_import(
+    payload: SyllabusCommitRequest,
+    db: Session = Depends(get_db),
+    ctx: AppContext = Depends(get_ctx),
+) -> SyllabusCommitResult:
+    return syllabus_import_service.commit_syllabus_draft(
+        db, payload, vector_store=ctx.vector_store
+    )
 
 
 @router.get("/subjects/{subject_id}", response_model=SubjectDetailOut)

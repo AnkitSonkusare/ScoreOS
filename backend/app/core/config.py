@@ -29,10 +29,7 @@ class Settings(BaseSettings):
     max_upload_mb: int = 100
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173,http://localhost:8000,http://127.0.0.1:8000"
 
-    ocr_engine: str = "auto"  # auto | rapidocr | paddleocr | tesseract | none (used only if ocr_allow_local_fallback=True)
-    ocr_allow_local_fallback: bool = False  # Cloud OCR model only by default (no slow/noisy local OCR fallback)
-    enable_docling: bool = True
-    auto_seed_local_embeddings: bool = False  # Keep off by default for low-end PCs; users can add Local Offline Embeddings in Settings
+    auto_seed_local_embeddings: bool = False  # Keep off by default for low-end PCs; users can download Local Offline Embeddings in Settings
     allow_local_embedding_fallback: bool = True  # Fallback to already-cached local FastEmbed if remote embeddings are unset/failing
 
     chunk_target_chars: int = 1800
@@ -41,7 +38,6 @@ class Settings(BaseSettings):
     rag_top_k: int = 6
     rag_context_token_budget: int = 3800
     rag_min_relevance_score: float = 0.25
-    web_search_timeout_seconds: int = 10
     serve_frontend: bool = True
 
     @field_validator("data_dir", mode="before")

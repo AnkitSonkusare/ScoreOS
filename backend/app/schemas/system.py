@@ -45,7 +45,6 @@ class GeneralSettings(BaseModel):
         "before offering any general foundational guidance, and never fabricate textbook citations or quotes."
     )
     onboarding_completed: bool = False
-    enable_web_search: bool = False
 
 
 class SettingsResponse(BaseModel):
@@ -85,9 +84,9 @@ class StorageStatsOut(BaseModel):
     documents_count: int
     chunks_count: int
     embedded_chunks_count: int
-    ocr_engine_active: str
-    docling_available: bool
     vector_store_status: str
+    local_embedding_available: bool = False
+    local_embedding_cached: bool = False
 
 
 class BackupOut(BaseModel):
@@ -124,7 +123,6 @@ class DashboardSummaryOut(BaseModel):
     embedding_configured: bool
     embedding_provider_name: str | None
     embedding_model: str | None
-    ocr_engine_active: str
 
 
 class HealthOut(BaseModel):
@@ -133,5 +131,3 @@ class HealthOut(BaseModel):
     version: str
     database_ok: bool
     vector_store_status: str
-    ocr_engine: str
-    docling_available: bool

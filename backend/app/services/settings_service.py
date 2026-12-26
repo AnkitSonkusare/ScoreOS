@@ -9,7 +9,6 @@ from sqlalchemy.orm import Session
 
 from app.core.config import Settings
 from app.database.session import run_integrity_check
-from app.document_processing.ocr.provider import get_ocr_provider, is_docling_available
 from app.models.document import Document, DocumentChunk
 from app.models.academic import Subject
 from app.models.system import ActivityLog, AppSetting, LearnerProfile
@@ -144,7 +143,11 @@ def get_storage_stats(
     qdrant_bytes = _dir_size_bytes(settings.qdrant_dir)
     backups_bytes = _dir_size_bytes(settings.backups_dir)
 
-    ocr = get_ocr_provider(settings.ocr_engine)
+    from app.rag.embeddings.local_embedder import (
+        is_fastembed_available,
+        is_fastembed_model_cached,
+    )
+
     return StorageStatsOut(
         data_dir=str(settings.data_dir),
         database_path=str(settings.sqlite_path),
@@ -161,9 +164,9 @@ def get_storage_stats(
         documents_count=db.query(Document).count(),
         chunks_count=db.query(DocumentChunk).count(),
         embedded_chunks_count=db.query(DocumentChunk).filter(DocumentChunk.is_embedded.is_(True)).count(),
-        ocr_engine_active=ocr.name if ocr.is_available else "none",
-        docling_available=is_docling_available(),
         vector_store_status=vector_store.status,
+        local_embedding_available=is_fastembed_available(),
+        local_embedding_cached=is_fastembed_model_cached(settings.indexes_dir / "models" / "fastembed"),
     )
 
 

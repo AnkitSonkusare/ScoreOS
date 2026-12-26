@@ -389,13 +389,11 @@ export function SettingsPage() {
     api_key: "",
     chat_model: "",
     image_model: "",
-    ocr_model: "",
     embedding_model: "",
     temperature: "0.3",
     max_tokens: "2048",
     is_default_chat: true,
     is_default_image: false,
-    is_default_ocr: false,
     is_default_embedding: false,
   });
 
@@ -479,7 +477,6 @@ export function SettingsPage() {
         base_url: pForm.base_url.trim(),
         chat_model: pForm.chat_model.trim() || null,
         image_model: pForm.image_model.trim() || null,
-        ocr_model: pForm.ocr_model.trim() || null,
         embedding_model: pForm.embedding_model.trim() || null,
         temperature: 0.3,
         max_tokens: 0, // 0 = model default / full capacity (never artificially truncated)
@@ -490,7 +487,6 @@ export function SettingsPage() {
       if (!editingProvider) {
         payload.is_default_chat = pForm.is_default_chat;
         payload.is_default_image = pForm.is_default_image;
-        payload.is_default_ocr = pForm.is_default_ocr;
         payload.is_default_embedding = pForm.is_default_embedding;
         return api.post("/providers", payload);
       }
@@ -510,7 +506,7 @@ export function SettingsPage() {
   });
 
   const setDefaultMut = useMutation({
-    mutationFn: ({ id, role }: { id: string; role: "chat" | "image" | "ocr" | "embedding" }) =>
+    mutationFn: ({ id, role }: { id: string; role: "chat" | "image" | "embedding" }) =>
       api.post(`/providers/${id}/set-default`, { role }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["providers"] });
@@ -520,6 +516,18 @@ export function SettingsPage() {
     },
     onError: (err: Error) => {
       pushToast({ title: "Failed", description: err.message, variant: "error" });
+    },
+  });
+
+  const setFallbackMut = useMutation({
+    mutationFn: ({ role, provider_id }: { role: "chat" | "image" | "embedding"; provider_id: string | null }) =>
+      api.post("/providers/fallback", { role, provider_id }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["provider-routing"] });
+      pushToast({ title: "Fallback provider updated", variant: "success" });
+    },
+    onError: (err: Error) => {
+      pushToast({ title: "Could not set fallback", description: err.message, variant: "error" });
     },
   });
 
@@ -840,13 +848,11 @@ export function SettingsPage() {
       api_key: "",
       chat_model: "",
       image_model: "",
-      ocr_model: "",
       embedding_model: "",
       temperature: "0.3",
       max_tokens: "2048",
       is_default_chat: providers.length === 0,
       is_default_image: false,
-      is_default_ocr: false,
       is_default_embedding: false,
     });
     setProviderModalOpen(true);
@@ -861,13 +867,11 @@ export function SettingsPage() {
       api_key: "",
       chat_model: p.chat_model || "",
       image_model: p.image_model || "",
-      ocr_model: p.ocr_model || "",
       embedding_model: p.embedding_model || "",
       temperature: String(p.temperature),
       max_tokens: String(p.max_tokens),
       is_default_chat: p.is_default_chat,
       is_default_image: p.is_default_image,
-      is_default_ocr: p.is_default_ocr,
       is_default_embedding: p.is_default_embedding,
     });
     setProviderModalOpen(true);
@@ -1008,25 +1012,6 @@ export function SettingsPage() {
 
               <div className="surface-panel rounded-[var(--radius-md)] p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                 <div>
-                  <h3 className="text-[13.5px] font-semibold">Web Search for Syllabus Gaps (Opt-in)</h3>
-                  <p className="text-[12px] text-[var(--text-secondary)]">
-                    Off by default for 100% offline privacy. When enabled, ScoreOS can fetch DuckDuckGo web sources only after you explicitly approve teaching a syllabus topic missing from your library.
-                  </p>
-                </div>
-                <label className="inline-flex items-center gap-2 text-[12.5px] font-medium text-[var(--text-primary)] cursor-pointer shrink-0">
-                  <input
-                    type="checkbox"
-                    checked={!!settingsData?.general.enable_web_search}
-                    onChange={(e) =>
-                      saveSettingsMut.mutate({ general: { enable_web_search: e.target.checked } })
-                    }
-                  />
-                  {settingsData?.general.enable_web_search ? "Enabled" : "Disabled"}
-                </label>
-              </div>
-
-              <div className="surface-panel rounded-[var(--radius-md)] p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                <div>
                   <h3 className="text-[13.5px] font-semibold">Background Processes</h3>
                   <p className="text-[12px] text-[var(--text-secondary)]">
                     Immediately cancel any running or queued PDF Vision extraction, chunking, or embedding jobs. Saved pages are preserved.
@@ -1083,60 +1068,101 @@ export function SettingsPage() {
                 </div>
               </div>
 
-              {/* 3-Slot Active Pipeline Routing (Vision-only for PDF pages & images) */}
+              {/* 3-Slot Active Pipeline Routing with User-Configurable Fallbacks */}
               {routing && (
                 <div className="grid sm:grid-cols-3 gap-3">
                   {[
-                    { key: "text", title: "Text (Chat)", icon: MessageSquareText, slot: routing.text },
-                    { key: "image", title: "Vision (Images & Pages)", icon: ImageIcon, slot: routing.image },
-                    { key: "embedding", title: "Embeddings", icon: Database, slot: routing.embedding },
-                  ].map(({ key, title, icon: SlotIcon, slot }) => (
-                    <div key={key} className="surface-panel rounded-[14px] p-3.5 space-y-2">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="inline-flex items-center gap-1.5 text-[11.5px] font-semibold text-[var(--text-primary)]">
-                          <SlotIcon className="h-3.5 w-3.5 text-[var(--accent-primary)]" />
-                          {title}
-                        </span>
-                        <Badge
-                          tone={
-                            slot.status === "configured"
-                              ? "success"
+                    { key: "text" as const, apiRole: "chat" as const, title: "Text (Chat)", icon: MessageSquareText, slot: routing.text },
+                    { key: "image" as const, apiRole: "image" as const, title: "Vision (Images & Pages)", icon: ImageIcon, slot: routing.image },
+                    { key: "embedding" as const, apiRole: "embedding" as const, title: "Embeddings", icon: Database, slot: routing.embedding },
+                  ].map(({ key, apiRole, title, icon: SlotIcon, slot }) => {
+                    const eligibleFallbacks = providers.filter((p) => {
+                      if (!p.is_enabled || p.id === slot.provider_id) return false;
+                      if (apiRole === "chat") return !!p.chat_model;
+                      if (apiRole === "image") return !!p.image_model;
+                      return !!p.embedding_model;
+                    });
+                    return (
+                      <div key={key} className="surface-panel rounded-[14px] p-3.5 space-y-2.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-1.5 text-[11.5px] font-semibold text-[var(--text-primary)]">
+                            <SlotIcon className="h-3.5 w-3.5 text-[var(--accent-primary)]" />
+                            {title}
+                          </span>
+                          <Badge
+                            tone={
+                              slot.status === "configured"
+                                ? "success"
+                                : slot.status === "local_fallback"
+                                ? "teal"
+                                : slot.status === "fallback_to_text"
+                                ? "accent"
+                                : "neutral"
+                            }
+                          >
+                            {slot.status === "configured"
+                              ? slot.is_local
+                                ? "Local"
+                                : "API"
                               : slot.status === "local_fallback"
-                              ? "teal"
-                              : slot.status === "fallback_to_text"
-                              ? "accent"
-                              : "neutral"
-                          }
-                        >
-                          {slot.status === "configured"
-                            ? slot.is_local
                               ? "Local"
-                              : "API"
-                            : slot.status === "local_fallback"
-                            ? "Local"
-                            : slot.status === "fallback_to_text"
-                            ? "Text"
-                            : "Off"}
-                        </Badge>
+                              : slot.status === "fallback_to_text"
+                              ? "Text"
+                              : "Off"}
+                          </Badge>
+                        </div>
+                        <div>
+                          <p className="truncate text-[12px] font-medium text-[var(--text-primary)]">
+                            {slot.provider_name || "Not assigned"}
+                          </p>
+                          <p
+                            title={slot.model || undefined}
+                            className="truncate font-mono text-[10.5px] text-[var(--text-tertiary)]"
+                          >
+                            {slot.model || "—"}
+                          </p>
+                        </div>
+                        <div className="border-t border-[var(--border-subtle)] pt-2 space-y-1">
+                          <label className="block font-mono text-[9.5px] uppercase tracking-wider text-[var(--text-tertiary)]">
+                            Auto Fallback
+                          </label>
+                          <Select
+                            aria-label={`${title} fallback provider`}
+                            value={slot.fallback_provider_id || ""}
+                            disabled={setFallbackMut.isPending}
+                            onChange={(e) =>
+                              setFallbackMut.mutate({
+                                role: apiRole,
+                                provider_id: e.target.value || null,
+                              })
+                            }
+                            className="h-7 w-full text-[11px]"
+                          >
+                            <option value="">
+                              {apiRole === "embedding" && routing.local_embedding_cached
+                                ? "Local cache (default)"
+                                : apiRole === "image"
+                                ? "Direct text (default)"
+                                : "None"}
+                            </option>
+                            {eligibleFallbacks.map((fp) => {
+                              const fm =
+                                apiRole === "chat"
+                                  ? fp.chat_model
+                                  : apiRole === "image"
+                                  ? fp.image_model
+                                  : fp.embedding_model;
+                              return (
+                                <option key={fp.id} value={fp.id}>
+                                  {fp.name} · {fm}
+                                </option>
+                              );
+                            })}
+                          </Select>
+                        </div>
                       </div>
-                      <div>
-                        <p className="truncate text-[12px] font-medium text-[var(--text-primary)]">
-                          {slot.provider_name || "Not assigned"}
-                        </p>
-                        <p
-                          title={slot.model || undefined}
-                          className="truncate font-mono text-[10.5px] text-[var(--text-tertiary)]"
-                        >
-                          {slot.model || "—"}
-                        </p>
-                      </div>
-                      {slot.fallback_label && (
-                        <p className="text-[10px] leading-snug text-[var(--text-secondary)] border-t border-[var(--border-subtle)] pt-1.5">
-                          {slot.fallback_label}
-                        </p>
-                      )}
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
 
@@ -1323,13 +1349,17 @@ export function SettingsPage() {
                       <div>
                         <dt className="font-mono text-[10px] uppercase text-[var(--text-tertiary)]">Extraction Mode</dt>
                         <dd className="mt-0.5 font-mono text-[11.5px] text-[var(--text-primary)]">
-                          Vision AI (all pages → images)
+                          Vision AI (auto text fallback)
                         </dd>
                       </div>
                       <div>
-                        <dt className="font-mono text-[10px] uppercase text-[var(--text-tertiary)]">Docling Parser</dt>
+                        <dt className="font-mono text-[10px] uppercase text-[var(--text-tertiary)]">Offline Embeddings</dt>
                         <dd className="mt-0.5 font-mono text-[11.5px] text-[var(--text-primary)]">
-                          {storageStats.docling_available ? "available" : "not installed (optional)"}
+                          {storageStats.local_embedding_cached
+                            ? "cached (multilingual-e5-small)"
+                            : storageStats.local_embedding_available
+                            ? "installed (not downloaded)"
+                            : "not installed (optional)"}
                         </dd>
                       </div>
                     </dl>

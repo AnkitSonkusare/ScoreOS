@@ -6,7 +6,6 @@ import time
 from pathlib import Path
 from typing import Any
 
-from app.document_processing.ocr.provider import OCRProvider
 from app.document_processing.parsers.base import (
     ParsedAsset,
     ParsedDocument,
@@ -29,13 +28,12 @@ def _try_libreoffice_vision(
     document_id: str,
     data_dir: Path,
     assets_dir: Path,
-    ocr_provider: OCRProvider,
     on_progress: Any,
-    vision_ocr_fn: Any,
+    vision_fn: Any,
     cancel_event: Any,
     vision_max_workers: int,
 ) -> ParsedDocument | None:
-    if vision_ocr_fn is None:
+    if vision_fn is None:
         return None
     tmp_dir = assets_dir / document_id / "_office_pdf"
     pdf_path = convert_office_to_pdf_if_available(file_path, tmp_dir)
@@ -47,11 +45,8 @@ def _try_libreoffice_vision(
             document_id=document_id,
             data_dir=data_dir,
             assets_dir=assets_dir,
-            ocr_provider=ocr_provider,
             on_progress=on_progress,
-            vision_ocr_fn=vision_ocr_fn,
-            force_vision_all_pages=True,
-            smart_vision_hybrid=False,
+            vision_fn=vision_fn,
             cancel_event=cancel_event,
             vision_max_workers=vision_max_workers,
         )
@@ -64,9 +59,8 @@ def parse_docx(
     document_id: str,
     data_dir: Path,
     assets_dir: Path,
-    ocr_provider: OCRProvider | None = None,
     on_progress: Any = None,
-    vision_ocr_fn: Any = None,
+    vision_fn: Any = None,
     cancel_event: Any = None,
     vision_max_workers: int = 3,
 ) -> ParsedDocument:
@@ -75,17 +69,14 @@ def parse_docx(
     from docx.oxml.text.paragraph import CT_P
     from docx.table import Table
     from docx.text.paragraph import Paragraph
-    from app.document_processing.ocr.provider import UnavailableOCRProvider
 
-    # Preferred fidelity path when LibreOffice is installed: convert DOCX -> PDF -> PNGs -> Vision AI
     lo_res = _try_libreoffice_vision(
         file_path,
         document_id=document_id,
         data_dir=data_dir,
         assets_dir=assets_dir,
-        ocr_provider=ocr_provider or UnavailableOCRProvider(),
         on_progress=on_progress,
-        vision_ocr_fn=vision_ocr_fn,
+        vision_fn=vision_fn,
         cancel_event=cancel_event,
         vision_max_workers=vision_max_workers,
     )
@@ -96,7 +87,6 @@ def parse_docx(
     doc_assets_dir = assets_dir / document_id
     doc_assets_dir.mkdir(parents=True, exist_ok=True)
 
-    # Extract embedded images first so Pillow renderer can draw them onto page images for Vision AI
     assets: list[ParsedAsset] = []
     embedded_paths: list[Path] = []
     img_idx = 0
@@ -125,17 +115,19 @@ def parse_docx(
             except Exception as exc:
                 logger.debug("DOCX image skipped: %s", exc)
 
-    sections: list[tuple[str | None, list[str], list[dict[str, Any]], list[list[list[str]]]]] = []
+    sections: list[tuple[str | None, list[str], list[str], list[dict[str, Any]], list[list[list[str]]]]] = []
     current_title: str | None = None
-    current_lines: list[str] = []
+    current_render_lines: list[str] = []
+    current_text_lines: list[str] = []
     current_tables: list[dict[str, Any]] = []
     current_raw_tables: list[list[list[str]]] = []
 
     def flush() -> None:
-        nonlocal current_lines, current_tables, current_raw_tables
-        if current_lines or current_tables:
-            sections.append((current_title, current_lines, current_tables, current_raw_tables))
-            current_lines = []
+        nonlocal current_render_lines, current_text_lines, current_tables, current_raw_tables
+        if current_text_lines or current_tables:
+            sections.append((current_title, current_render_lines, current_text_lines, current_tables, current_raw_tables))
+            current_render_lines = []
+            current_text_lines = []
             current_tables = []
             current_raw_tables = []
 
@@ -148,12 +140,13 @@ def parse_docx(
                 continue
             style_name = (para.style.name if para.style else "") or ""
             if style_name.lower().startswith("heading"):
-                if current_lines or current_tables:
+                if current_text_lines or current_tables:
                     flush()
                 current_title = text[:200]
-                current_lines.append(f"## {text}")
+                current_text_lines.append(f"## {text}")
             else:
-                current_lines.append(text)
+                current_render_lines.append(text)
+                current_text_lines.append(text)
         elif isinstance(child, CT_Tbl):
             tbl = Table(child, doc)
             rows = [[cell.text.strip() for cell in row.cells] for row in tbl.rows]
@@ -162,25 +155,24 @@ def parse_docx(
                 table_counter += 1
                 current_tables.append({"index": table_counter, "rows": len(rows), "markdown": md})
                 current_raw_tables.append(rows)
-                if vision_ocr_fn is None:
-                    current_lines.append(md)
+                current_text_lines.append(md)
     flush()
 
     if not sections:
-        sections.append((file_path.stem, [""], [], []))
+        sections.append((file_path.stem, [""], [""], [], []))
 
     pages: list[ParsedPage] = []
     warnings: list[str] = []
     vision_jobs: list[tuple[int, int, Path, int]] = []
-    for idx, (title, lines, tables, raw_tables) in enumerate(sections, start=1):
+    fallback_texts: dict[int, str] = {}
+    for idx, (title, render_lines, text_lines, tables, raw_tables) in enumerate(sections, start=1):
         t_start = time.monotonic()
         render_target = doc_assets_dir / f"vision_p{idx}.png"
         preview_target = doc_assets_dir / f"preview_p{idx}.png" if idx <= 40 else None
-        # Attach embedded images onto the final page if no LibreOffice pagination map is available
         page_imgs = embedded_paths if idx == len(sections) else []
         _, saved_prev = render_page_content_to_png(
             title=title,
-            lines=[l for l in lines if not l.startswith("## ")],
+            lines=render_lines,
             tables=raw_tables,
             embedded_image_paths=page_imgs,
             out_path=render_target,
@@ -188,7 +180,9 @@ def parse_docx(
             slide_mode=False,
         )
         preview_rel = saved_prev.relative_to(data_dir).as_posix() if saved_prev else None
-        if vision_ocr_fn is not None:
+        fb_text = "\n\n".join(text_lines).strip()
+        if vision_fn is not None:
+            fallback_texts[len(pages)] = fb_text
             vision_jobs.append((len(pages), idx, render_target, int((time.monotonic() - t_start) * 1000)))
             pages.append(
                 ParsedPage(
@@ -209,7 +203,7 @@ def parse_docx(
                 ParsedPage(
                     page_number=idx,
                     section_title=title,
-                    text_content="\n\n".join(lines),
+                    text_content=fb_text,
                     tables=tables,
                     preview_relative_path=preview_rel,
                     extraction_method="docx",
@@ -219,18 +213,20 @@ def parse_docx(
                 )
             )
 
-    ocr_used = False
-    ocr_engine_used: str | None = None
-    if vision_jobs and vision_ocr_fn is not None:
-        ocr_used, ocr_engine_used = run_vision_on_page_images(
+    vision_used = False
+    vision_engine_used: str | None = None
+    if vision_jobs and vision_fn is not None:
+        vision_used, vision_engine_used = run_vision_on_page_images(
             vision_jobs,
             pages=pages,
-            vision_ocr_fn=vision_ocr_fn,
+            vision_fn=vision_fn,
             warnings=warnings,
             on_progress=on_progress,
             total_pages=len(pages),
             cancel_event=cancel_event,
             vision_max_workers=vision_max_workers,
+            fallback_texts=fallback_texts,
+            fallback_method="docx",
         )
 
     core = doc.core_properties
@@ -241,7 +237,7 @@ def parse_docx(
             "author": core.author,
             "subject": core.subject,
             "sections": len(pages),
-            "renderer": "pillow_vision" if vision_ocr_fn is not None else "pillow_preview",
+            "renderer": "pillow_vision" if vision_fn is not None else "docx_text",
         }.items()
         if v
     }
@@ -250,8 +246,8 @@ def parse_docx(
         assets=assets,
         metadata=meta,
         warnings=warnings,
-        ocr_used=ocr_used,
-        ocr_engine=ocr_engine_used,
+        ocr_used=vision_used,
+        ocr_engine=vision_engine_used,
     )
 
 
@@ -260,24 +256,21 @@ def parse_pptx(
     document_id: str,
     data_dir: Path,
     assets_dir: Path,
-    ocr_provider: OCRProvider | None = None,
     on_progress: Any = None,
-    vision_ocr_fn: Any = None,
+    vision_fn: Any = None,
     cancel_event: Any = None,
     vision_max_workers: int = 3,
 ) -> ParsedDocument:
     from pptx import Presentation
     from pptx.enum.shapes import MSO_SHAPE_TYPE
-    from app.document_processing.ocr.provider import UnavailableOCRProvider
 
     lo_res = _try_libreoffice_vision(
         file_path,
         document_id=document_id,
         data_dir=data_dir,
         assets_dir=assets_dir,
-        ocr_provider=ocr_provider or UnavailableOCRProvider(),
         on_progress=on_progress,
-        vision_ocr_fn=vision_ocr_fn,
+        vision_fn=vision_fn,
         cancel_event=cancel_event,
         vision_max_workers=vision_max_workers,
     )
@@ -292,6 +285,7 @@ def parse_pptx(
     assets: list[ParsedAsset] = []
     warnings: list[str] = []
     vision_jobs: list[tuple[int, int, Path, int]] = []
+    fallback_texts: dict[int, str] = {}
     img_idx = 0
 
     for slide_num, slide in enumerate(prs.slides, start=1):
@@ -364,8 +358,10 @@ def parse_pptx(
             slide_mode=True,
         )
         preview_rel = saved_prev.relative_to(data_dir).as_posix() if saved_prev else None
+        fb_text = "\n\n".join(blocks).strip()
 
-        if vision_ocr_fn is not None:
+        if vision_fn is not None:
+            fallback_texts[len(pages)] = fb_text
             vision_jobs.append((len(pages), slide_num, render_target, int((time.monotonic() - t_start) * 1000)))
             pages.append(
                 ParsedPage(
@@ -386,7 +382,7 @@ def parse_pptx(
                 ParsedPage(
                     page_number=slide_num,
                     section_title=slide_title or f"Slide {slide_num}",
-                    text_content="\n\n".join(blocks).strip(),
+                    text_content=fb_text,
                     tables=tables,
                     preview_relative_path=preview_rel,
                     extraction_method="pptx",
@@ -396,18 +392,20 @@ def parse_pptx(
                 )
             )
 
-    ocr_used = False
-    ocr_engine_used: str | None = None
-    if vision_jobs and vision_ocr_fn is not None:
-        ocr_used, ocr_engine_used = run_vision_on_page_images(
+    vision_used = False
+    vision_engine_used: str | None = None
+    if vision_jobs and vision_fn is not None:
+        vision_used, vision_engine_used = run_vision_on_page_images(
             vision_jobs,
             pages=pages,
-            vision_ocr_fn=vision_ocr_fn,
+            vision_fn=vision_fn,
             warnings=warnings,
             on_progress=on_progress,
             total_pages=len(pages),
             cancel_event=cancel_event,
             vision_max_workers=vision_max_workers,
+            fallback_texts=fallback_texts,
+            fallback_method="pptx",
         )
 
     core = prs.core_properties
@@ -417,7 +415,7 @@ def parse_pptx(
             "title": core.title,
             "author": core.author,
             "slides": len(pages),
-            "renderer": "pillow_vision" if vision_ocr_fn is not None else "pillow_preview",
+            "renderer": "pillow_vision" if vision_fn is not None else "pptx_text",
         }.items()
         if v
     }
@@ -426,6 +424,6 @@ def parse_pptx(
         assets=assets,
         metadata=meta,
         warnings=warnings,
-        ocr_used=ocr_used,
-        ocr_engine=ocr_engine_used,
+        ocr_used=vision_used,
+        ocr_engine=vision_engine_used,
     )

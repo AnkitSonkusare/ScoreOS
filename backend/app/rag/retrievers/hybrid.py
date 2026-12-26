@@ -57,6 +57,8 @@ def _run_fts5_sql(
     topic_id: str | None,
     category: str | None,
     file_ext: str | None,
+    document_ids: list[str] | None = None,
+    exclude_document_ids: list[str] | None = None,
 ) -> list[dict[str, Any]]:
     if not fts_query:
         return []
@@ -78,6 +80,20 @@ def _run_fts5_sql(
     if file_ext:
         where_clauses.append("d.file_ext = :file_ext")
         params["file_ext"] = file_ext.lower().lstrip(".")
+    if document_ids:
+        placeholders = []
+        for idx, did in enumerate(document_ids):
+            k = f"doc_in_{idx}"
+            placeholders.append(f":{k}")
+            params[k] = did
+        where_clauses.append(f"c.document_id IN ({', '.join(placeholders)})")
+    if exclude_document_ids:
+        placeholders = []
+        for idx, did in enumerate(exclude_document_ids):
+            k = f"doc_ex_{idx}"
+            placeholders.append(f":{k}")
+            params[k] = did
+        where_clauses.append(f"c.document_id NOT IN ({', '.join(placeholders)})")
 
     # Boost section_title (2.5x) and filename (1.5x) over raw body content (1.0x)
     sql = f"""
@@ -142,6 +158,8 @@ def search_fts5(
     topic_id: str | None = None,
     category: str | None = None,
     file_ext: str | None = None,
+    document_ids: list[str] | None = None,
+    exclude_document_ids: list[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Two-tier FTS5 search: runs strict AND first for precision, relaxes to OR if < 3 hits."""
     strict_q, relaxed_q = build_fts_queries(query)
@@ -158,6 +176,8 @@ def search_fts5(
             topic_id=topic_id,
             category=category,
             file_ext=file_ext,
+            document_ids=document_ids,
+            exclude_document_ids=exclude_document_ids,
         )
         if strict_q and strict_q != relaxed_q
         else []
@@ -179,6 +199,8 @@ def search_fts5(
         topic_id=topic_id,
         category=category,
         file_ext=file_ext,
+        document_ids=document_ids,
+        exclude_document_ids=exclude_document_ids,
     )
     for h in relaxed_hits:
         if h["chunk_id"] not in seen_ids:
@@ -219,6 +241,8 @@ async def hybrid_retrieve(
     topic_id: str | None = None,
     category: str | None = None,
     file_ext: str | None = None,
+    document_ids: list[str] | None = None,
+    exclude_document_ids: list[str] | None = None,
     fastembed_cache_dir: Path | None = None,
     min_relevance_score: float = 0.25,
 ) -> tuple[list[RetrievedChunkOut], RetrievalInfo]:
@@ -238,6 +262,8 @@ async def hybrid_retrieve(
             topic_id=topic_id,
             category=category,
             file_ext=file_ext,
+            document_ids=document_ids,
+            exclude_document_ids=exclude_document_ids,
         )
 
     semantic_available = False
@@ -298,6 +324,8 @@ async def hybrid_retrieve(
                             category=category,
                             file_ext=file_ext,
                             embedding_model=emb.model,
+                            document_ids=document_ids,
+                            exclude_document_ids=exclude_document_ids,
                         )
                         # Fallback without exact model-string filter if model alias differs in same dim collection
                         if not vector_hits:
@@ -310,12 +338,76 @@ async def hybrid_retrieve(
                                 category=category,
                                 file_ext=file_ext,
                                 embedding_model=None,
+                                document_ids=document_ids,
+                                exclude_document_ids=exclude_document_ids,
                             )
                         emb_model_used = emb.model
                         semantic_available = True
                 except EmbeddingError as exc:
+                    # 1. Try user-configured fallback embedding provider first
+                    import json as _json
+                    from app.models.system import AppSetting
+
+                    fb_emb_p: AIProviderConfig | None = None
+                    fb_row = db.query(AppSetting).filter(AppSetting.key == "provider_fallbacks").first()
+                    if fb_row:
+                        try:
+                            fb_id = (_json.loads(fb_row.value_json) or {}).get("embedding_provider_id")
+                            if fb_id and fb_id != emb_provider.id:
+                                fb_emb_p = (
+                                    db.query(AIProviderConfig)
+                                    .filter(
+                                        AIProviderConfig.id == fb_id,
+                                        AIProviderConfig.is_enabled.is_(True),
+                                        AIProviderConfig.embedding_model.isnot(None),
+                                    )
+                                    .first()
+                                )
+                        except Exception:
+                            fb_emb_p = None
+                    if fb_emb_p is not None and fb_emb_p.embedding_model:
+                        try:
+                            if fb_emb_p.provider_type == "local_fastembed":
+                                emb = await asyncio.to_thread(
+                                    embed_texts_local,
+                                    [query],
+                                    model=fb_emb_p.embedding_model or DEFAULT_LOCAL_EMBEDDING_MODEL,
+                                    cache_dir=cache_dir,
+                                    input_type="query",
+                                )
+                            else:
+                                fb_key = secret_store.decrypt(fb_emb_p.encrypted_api_key)
+                                emb = await embed_texts(
+                                    base_url=fb_emb_p.base_url,
+                                    api_key=fb_key,
+                                    model=fb_emb_p.embedding_model,
+                                    texts=[query],
+                                    timeout_seconds=min(fb_emb_p.timeout_seconds, 30),
+                                )
+                            if emb.vectors:
+                                vector_hits = vector_store.search(
+                                    query_vector=emb.vectors[0],
+                                    limit=candidate_k,
+                                    subject_id=subject_id,
+                                    unit_id=unit_id,
+                                    topic_id=topic_id,
+                                    category=category,
+                                    file_ext=file_ext,
+                                    embedding_model=None,
+                                    document_ids=document_ids,
+                                    exclude_document_ids=exclude_document_ids,
+                                )
+                                emb_model_used = emb.model
+                                semantic_available = True
+                                semantic_reason = (
+                                    f"Primary embeddings failed ({exc}); used fallback '{fb_emb_p.name} · {fb_emb_p.embedding_model}'."
+                                )
+                        except Exception as fb_exc:
+                            logger.warning("Fallback embedding provider failed: %s", fb_exc)
+
                     if (
-                        emb_provider.provider_type != "local_fastembed"
+                        not semantic_available
+                        and emb_provider.provider_type != "local_fastembed"
                         and is_fastembed_model_cached(cache_dir)
                         and db.query(DocumentChunk)
                         .filter(
@@ -342,13 +434,15 @@ async def hybrid_retrieve(
                                 category=category,
                                 file_ext=file_ext,
                                 embedding_model=None,
+                                document_ids=document_ids,
+                                exclude_document_ids=exclude_document_ids,
                             )
                             emb_model_used = emb.model
                             semantic_available = True
                             semantic_reason = (
                                 f"Remote embeddings failed ({exc}); used cached local '{DEFAULT_LOCAL_EMBEDDING_MODEL}'."
                             )
-                    else:
+                    elif not semantic_available:
                         semantic_reason = str(exc)
                         logger.warning("Semantic retrieval unavailable, falling back to FTS5: %s", exc)
                 except Exception as exc:

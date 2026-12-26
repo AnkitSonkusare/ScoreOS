@@ -31,7 +31,7 @@ def _render_and_maybe_vision(
     data_dir: Path | None,
     assets_dir: Path | None,
     on_progress: Any,
-    vision_ocr_fn: Any,
+    vision_fn: Any,
     cancel_event: Any,
     vision_max_workers: int,
     fallback_method: str,
@@ -40,6 +40,7 @@ def _render_and_maybe_vision(
 ) -> ParsedDocument:
     pages: list[ParsedPage] = []
     vision_jobs: list[tuple[int, int, Path, int]] = []
+    fallback_texts: dict[int, str] = {}
     doc_assets_dir = (assets_dir / document_id) if (assets_dir and document_id) else None
     if doc_assets_dir:
         doc_assets_dir.mkdir(parents=True, exist_ok=True)
@@ -62,7 +63,9 @@ def _render_and_maybe_vision(
             if saved_prev:
                 preview_rel = saved_prev.relative_to(data_dir).as_posix()
 
-        if vision_ocr_fn is not None and render_target is not None:
+        fb_text = spec.get("fallback_text") or ""
+        if vision_fn is not None and render_target is not None:
+            fallback_texts[len(pages)] = fb_text
             vision_jobs.append((len(pages), idx, render_target, int((time.monotonic() - t_start) * 1000)))
             pages.append(
                 ParsedPage(
@@ -83,7 +86,7 @@ def _render_and_maybe_vision(
                 ParsedPage(
                     page_number=idx,
                     section_title=spec.get("section_title"),
-                    text_content=spec.get("fallback_text") or "",
+                    text_content=fb_text,
                     tables=spec.get("tables") or [],
                     preview_relative_path=preview_rel,
                     extraction_method=fallback_method,
@@ -92,43 +95,33 @@ def _render_and_maybe_vision(
                 )
             )
 
-    ocr_used = False
-    ocr_engine_used: str | None = None
-    if vision_jobs and vision_ocr_fn is not None:
-        ocr_used, ocr_engine_used = run_vision_on_page_images(
+    vision_used = False
+    vision_engine_used: str | None = None
+    if vision_jobs and vision_fn is not None:
+        vision_used, vision_engine_used = run_vision_on_page_images(
             vision_jobs,
             pages=pages,
-            vision_ocr_fn=vision_ocr_fn,
+            vision_fn=vision_fn,
             warnings=warnings,
             on_progress=on_progress,
             total_pages=len(pages),
             cancel_event=cancel_event,
             vision_max_workers=vision_max_workers,
+            fallback_texts=fallback_texts,
+            fallback_method=fallback_method,
         )
 
     return ParsedDocument(
         pages=pages,
         metadata=metadata,
         warnings=warnings,
-        ocr_used=ocr_used,
-        ocr_engine=ocr_engine_used,
+        ocr_used=vision_used,
+        ocr_engine=vision_engine_used,
     )
 
 
-def parse_plain_text(
-    file_path: Path,
-    is_markdown: bool = False,
-    *,
-    document_id: str | None = None,
-    data_dir: Path | None = None,
-    assets_dir: Path | None = None,
-    on_progress: Any = None,
-    vision_ocr_fn: Any = None,
-    cancel_event: Any = None,
-    vision_max_workers: int = 3,
-) -> ParsedDocument:
+def parse_plain_text(file_path: Path, is_markdown: bool = False) -> ParsedDocument:
     """Extracts TXT/MD directly as UTF-8 text (zero Vision API calls, exact code/LaTeX preserved)."""
-    _ = (document_id, data_dir, assets_dir, on_progress, vision_ocr_fn, cancel_event, vision_max_workers)
     t_start = time.monotonic()
     content = _read_text_with_fallback(file_path).strip()
     pages: list[ParsedPage] = []
@@ -177,7 +170,6 @@ def parse_plain_text(
 
 
 def _rows_to_chunked_markdown(rows: list[list[Any]], rows_per_block: int = 40) -> str:
-    """Splits large tables into readable chunks while repeating the column header row in every block."""
     if not rows:
         return ""
     if len(rows) <= rows_per_block + 1:
@@ -212,7 +204,7 @@ def parse_csv(
     data_dir: Path | None = None,
     assets_dir: Path | None = None,
     on_progress: Any = None,
-    vision_ocr_fn: Any = None,
+    vision_fn: Any = None,
     cancel_event: Any = None,
     vision_max_workers: int = 3,
 ) -> ParsedDocument:
@@ -225,9 +217,9 @@ def parse_csv(
         warnings.append(f"CSV indexed first 1,000 of {len(rows)} rows for efficiency.")
 
     specs: list[dict[str, Any]] = []
-    table_pages = _paginate_table_rows(capped) if vision_ocr_fn is not None else [capped]
+    table_pages = _paginate_table_rows(capped) if vision_fn is not None else [capped]
     for p_idx, block_rows in enumerate(table_pages, start=1):
-        md = _rows_to_chunked_markdown(block_rows) if vision_ocr_fn is None else table_rows_to_markdown(block_rows)
+        md = _rows_to_chunked_markdown(block_rows) if vision_fn is None else table_rows_to_markdown(block_rows)
         tables = [{"index": 1, "rows": len(block_rows), "markdown": md}] if md else []
         specs.append(
             {
@@ -248,7 +240,7 @@ def parse_csv(
         data_dir=data_dir,
         assets_dir=assets_dir,
         on_progress=on_progress,
-        vision_ocr_fn=vision_ocr_fn,
+        vision_fn=vision_fn,
         cancel_event=cancel_event,
         vision_max_workers=vision_max_workers,
         fallback_method="spreadsheet",
@@ -264,7 +256,7 @@ def parse_xlsx(
     data_dir: Path | None = None,
     assets_dir: Path | None = None,
     on_progress: Any = None,
-    vision_ocr_fn: Any = None,
+    vision_fn: Any = None,
     cancel_event: Any = None,
     vision_max_workers: int = 3,
 ) -> ParsedDocument:
@@ -283,9 +275,9 @@ def parse_xlsx(
                 if len(rows) >= 1000:
                     warnings.append(f"Sheet '{sheet_name}' indexed first 1,000 rows.")
                     break
-            table_pages = _paginate_table_rows(rows) if (vision_ocr_fn is not None and rows) else [rows]
+            table_pages = _paginate_table_rows(rows) if (vision_fn is not None and rows) else [rows]
             for p_idx, block_rows in enumerate(table_pages, start=1):
-                md = _rows_to_chunked_markdown(block_rows) if vision_ocr_fn is None else table_rows_to_markdown(block_rows)
+                md = _rows_to_chunked_markdown(block_rows) if vision_fn is None else table_rows_to_markdown(block_rows)
                 tables = [{"index": 1, "rows": len(block_rows), "markdown": md}] if md else []
                 specs.append(
                     {
@@ -308,7 +300,7 @@ def parse_xlsx(
         data_dir=data_dir,
         assets_dir=assets_dir,
         on_progress=on_progress,
-        vision_ocr_fn=vision_ocr_fn,
+        vision_fn=vision_fn,
         cancel_event=cancel_event,
         vision_max_workers=vision_max_workers,
         fallback_method="spreadsheet",

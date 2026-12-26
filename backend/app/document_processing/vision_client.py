@@ -1,17 +1,41 @@
+"""Vision AI page reader (OpenAI-compatible SSE streaming + Ollama native API).
+
+When a Vision model is unconfigured or unavailable, ScoreOS falls back
+automatically to embedded text extraction for PDF/Office/spreadsheet files.
+"""
 from __future__ import annotations
 
 import base64
 import io
+import json as _json
 import logging
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
 import httpx
 from PIL import Image
 
-from app.document_processing.ocr.provider import OCRResult
+from app.ai.providers.capabilities import (
+    is_image_unsupported_error,
+    mark_model_image_capability,
+)
+from app.document_processing.chunking.sanitizer import (
+    has_live_repetition_loop,
+    sanitize_page_text,
+)
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass
+class VisionPageResult:
+    text: str
+    engine: str
+    warning: str | None = None
+    confidence: float | None = None
+    image_unsupported: bool = False
+
 
 _TRANSCRIPTION_PROMPT = (
     "You are reading an academic document or notebook page.\n"
@@ -21,6 +45,7 @@ _TRANSCRIPTION_PROMPT = (
     "- Convert tables into clean Markdown tables.\n"
     "- For any diagram, chart, graph, flowchart, circuit, or figure, write a clear structured interpretation "
     "(labels, axes, arrows, relationships, and key takeaways) under a **Figure / Diagram:** block.\n"
+    "- Do NOT use `&nbsp;`, HTML entities, or repeated spaces for visual alignment; use standard Markdown spacing only.\n"
     "- Output clean Markdown only (no conversational intro or outro).\n"
     "- Do NOT invent facts not visible on the page; if something is illegible, mark it [illegible]."
 )
@@ -128,7 +153,6 @@ def _parse_non_stream_response(
 
 
 def _sleep_cancellable(seconds: float, cancel_event: object = None) -> bool:
-    """Sleeps up to ``seconds`` returning True early if ``cancel_event`` is set."""
     end = time.monotonic() + seconds
     while time.monotonic() < end:
         if cancel_event is not None and cancel_event.is_set():  # type: ignore[union-attr]
@@ -142,18 +166,15 @@ def _read_sse_stream(
     *,
     model: str,
     cancel_event: object = None,
-) -> tuple[str, str | None]:
-    """Reads an OpenAI-compatible SSE stream, keeping proxies like Cloudflare alive past 100s."""
-    import json as _json
-
+) -> tuple[str, str | None, bool]:
     content_parts: list[str] = []
     has_reasoning = False
+    loop_aborted = False
+    total_len = 0
     for line in resp.iter_lines():
         if cancel_event is not None and cancel_event.is_set():  # type: ignore[union-attr]
-            return "", "Stopped by user"
-        if not line:
-            continue
-        if not line.startswith("data:"):
+            return "", "Stopped by user", False
+        if not line or not line.startswith("data:"):
             continue
         data_str = line[5:].strip()
         if not data_str or data_str == "[DONE]":
@@ -167,7 +188,7 @@ def _read_sse_stream(
         if isinstance(obj, dict) and obj.get("error"):
             err = obj["error"]
             msg = err.get("message") if isinstance(err, dict) else str(err)
-            return "", f"Vision AI stream error: {msg}"
+            return "", f"Vision AI stream error: {msg}", False
         choices = obj.get("choices") or []
         if not choices:
             continue
@@ -175,21 +196,38 @@ def _read_sse_stream(
         if delta.get("reasoning_content") or delta.get("reasoning"):
             has_reasoning = True
         raw = delta.get("content")
+        chunk_str = ""
         if isinstance(raw, list):
             for part in raw:
                 if isinstance(part, dict) and part.get("text"):
-                    content_parts.append(str(part["text"]))
+                    chunk_str += str(part["text"])
         elif raw:
-            content_parts.append(str(raw))
+            chunk_str = str(raw)
+        if chunk_str:
+            content_parts.append(chunk_str)
+            total_len += len(chunk_str)
+            # Check tail every ~250 chars so infinite &nbsp; / repetition loops abort immediately!
+            if total_len >= 200 and (total_len % 250 < len(chunk_str) or "&nbsp;" in chunk_str):
+                if has_live_repetition_loop("".join(content_parts[-60:])):
+                    loop_aborted = True
+                    break
 
-    content = "".join(content_parts).strip()
+    raw_content = "".join(content_parts).strip()
+    content = sanitize_page_text(raw_content)
+    if loop_aborted:
+        return (
+            content,
+            f"Stopped repetition loop from '{model}' early (e.g. repeated &nbsp; / junk tokens).",
+            True,
+        )
     if not content and has_reasoning:
         return (
             "",
             f"Model '{model}' returned thinking output without final content. "
             "Use a non-thinking instruct vision model for direct page transcription.",
+            False,
         )
-    return content, None if content else "Vision AI returned empty text for this page."
+    return content, None if content else "Vision AI returned empty text for this page.", False
 
 
 def transcribe_page_with_vision(
@@ -201,16 +239,8 @@ def transcribe_page_with_vision(
     timeout_seconds: int = 300,
     provider_type: str | None = None,
     cancel_event: object = None,
-) -> OCRResult:
-    """Vision page transcription without an artificial output token cap.
-
-    For OpenAI-compatible cloud providers, enables SSE streaming (``stream: true``)
-    so slow/reasoning vision models keep Cloudflare/proxy connections alive instead
-    of hitting HTTP 524 (~100s origin timeout). Falls back seamlessly if a server
-    responds with plain JSON or rejects ``stream: true``.
-    For Ollama endpoints, uses native ``/api/chat`` with ``num_predict: -1`` and
-    ``num_ctx: 8192``.
-    """
+) -> VisionPageResult:
+    """Reads a page image with Vision AI without an artificial output token cap."""
     headers = {"Content-Type": "application/json"}
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
@@ -218,11 +248,9 @@ def transcribe_page_with_vision(
     try:
         b64 = _encode_resized_jpeg(image_path)
     except Exception as exc:
-        return OCRResult(
+        return VisionPageResult(
             text="",
-            confidence=None,
             engine=f"vision:{model}",
-            available=True,
             warning=f"Could not prepare page image for Vision AI: {exc}",
         )
 
@@ -234,8 +262,8 @@ def transcribe_page_with_vision(
             "stream": False,
             "options": {
                 "temperature": 0.0,
-                "num_predict": -1,  # No output token limit
-                "num_ctx": 8192,    # 2x default 4096 while keeping qwen3-vl:4b mostly on 6 GB GPU
+                "num_predict": -1,
+                "num_ctx": 8192,
             },
             "messages": [
                 {
@@ -249,9 +277,6 @@ def transcribe_page_with_vision(
         endpoint = base_url.rstrip("/")
         if not endpoint.endswith("/chat/completions"):
             endpoint = f"{endpoint}/chat/completions"
-        # Intentionally omit max_tokens so vision models transcribe complete pages without truncation.
-        # Stream SSE chunks so reasoning models keep Cloudflare alive past HTTP 524 (~100s), and set
-        # reasoning_effort="none" because page transcription doesn't need slow hidden thinking (~2-3x faster).
         payload = {
             "model": model,
             "temperature": 0.0,
@@ -271,9 +296,6 @@ def transcribe_page_with_vision(
             ],
         }
 
-    # For streaming SSE responses, a healthy endpoint sends bytes continuously well within 60s.
-    # Capping per-attempt silence at 60s (while keeping the full 300s total page budget) lets us
-    # abort stalled upstream proxy sockets fast and retry automatically.
     use_stream = not use_ollama
     per_attempt_read = min(float(timeout_seconds), 60.0) if use_stream else float(timeout_seconds)
     client_timeout = httpx.Timeout(timeout_seconds, connect=25.0, read=per_attempt_read)
@@ -284,13 +306,7 @@ def transcribe_page_with_vision(
     with httpx.Client(timeout=client_timeout) as client:
         for attempt in range(1, max_attempts + 1):
             if cancel_event is not None and cancel_event.is_set():  # type: ignore[union-attr]
-                return OCRResult(
-                    text="",
-                    confidence=None,
-                    engine=f"vision:{model}",
-                    available=True,
-                    warning="Stopped by user",
-                )
+                return VisionPageResult(text="", engine=f"vision:{model}", warning="Stopped by user")
             if attempt > 1 and time.monotonic() >= deadline:
                 break
             try:
@@ -299,19 +315,28 @@ def transcribe_page_with_vision(
                         if resp.status_code >= 400:
                             raw_err = resp.read().decode("utf-8", errors="replace")
                             low_err = raw_err.lower()
-                            # Some endpoints reject reasoning_effort="none"; strip it and retry once seamlessly
                             if (
                                 resp.status_code in (400, 422)
                                 and "reasoning_effort" in payload
-                                and ("reasoning" in low_err or "unknown" in low_err or "unrecognized" in low_err or "extra" in low_err)
+                                and any(t in low_err for t in ("reasoning", "unknown", "unrecognized", "extra"))
                             ):
                                 payload.pop("reasoning_effort", None)
                                 continue
-                            # Some endpoints reject stream:true with HTTP 400; retry once non-streaming
                             if resp.status_code == 400 and "stream" in low_err and payload.get("stream"):
                                 payload["stream"] = False
                                 use_stream = False
                                 continue
+                            if is_image_unsupported_error(resp.status_code, raw_err):
+                                reason = f"Provider rejected image input (HTTP {resp.status_code})"
+                                mark_model_image_capability(
+                                    base_url, model, capable=False, reason=reason, source="runtime"
+                                )
+                                return VisionPageResult(
+                                    text="",
+                                    engine=f"vision:{model}",
+                                    warning=_format_http_error(resp.status_code, raw_err),
+                                    image_unsupported=True,
+                                )
                             last_warning = _format_http_error(resp.status_code, raw_err)
                             if (
                                 resp.status_code in _TRANSIENT_HTTP_STATUSES
@@ -319,58 +344,41 @@ def transcribe_page_with_vision(
                                 and time.monotonic() + 2.0 < deadline
                             ):
                                 wait_s = min(1.5 * attempt, max(0.5, deadline - time.monotonic() - 1.0))
-                                logger.info(
-                                    "Vision API returned transient HTTP %d on %s; retrying in %.1fs (%d/%d)",
-                                    resp.status_code,
-                                    image_path.name,
-                                    wait_s,
-                                    attempt,
-                                    max_attempts,
-                                )
                                 if _sleep_cancellable(wait_s, cancel_event):
-                                    return OCRResult(
-                                        text="",
-                                        confidence=None,
-                                        engine=f"vision:{model}",
-                                        available=True,
-                                        warning="Stopped by user",
-                                    )
+                                    return VisionPageResult(text="", engine=f"vision:{model}", warning="Stopped by user")
                                 continue
-                            return OCRResult(
-                                text="",
-                                confidence=None,
-                                engine=f"vision:{model}",
-                                available=True,
-                                warning=last_warning,
-                            )
+                            return VisionPageResult(text="", engine=f"vision:{model}", warning=last_warning)
 
                         ctype = (resp.headers.get("content-type") or "").lower()
+                        loop_aborted = False
                         if "text/event-stream" in ctype or "ndjson" in ctype:
-                            content, warning_msg = _read_sse_stream(
+                            content, warning_msg, loop_aborted = _read_sse_stream(
                                 resp, model=model, cancel_event=cancel_event
                             )
                         else:
-                            # Proxy ignored stream:true and returned standard JSON
                             raw_body = resp.read().decode("utf-8", errors="replace")
                             if raw_body.lstrip().startswith("data:"):
-                                content, warning_msg = _read_sse_stream(
+                                content, warning_msg, loop_aborted = _read_sse_stream(
                                     httpx.Response(200, content=raw_body.encode("utf-8")),
                                     model=model,
                                     cancel_event=cancel_event,
                                 )
                             else:
-                                import json as _json
-
                                 content, warning_msg = _parse_non_stream_response(
                                     _json.loads(raw_body), use_ollama=False, model=model
                                 )
-                        return OCRResult(
-                            text=content,
-                            confidence=None,
-                            engine=f"vision:{model}",
-                            available=True,
-                            warning=warning_msg,
-                        )
+                                content = sanitize_page_text(content)
+                        # If a repetition loop killed the page very early (< 120 chars), retry once cleanly
+                        if loop_aborted and len(content) < 120 and attempt < 2:
+                            logger.warning(
+                                "Vision repetition loop detected early on %s; retrying once cleanly.",
+                                image_path.name,
+                            )
+                            payload["temperature"] = 0.1
+                            if _sleep_cancellable(0.8, cancel_event):
+                                return VisionPageResult(text="", engine=f"vision:{model}", warning="Stopped by user")
+                            continue
+                        return VisionPageResult(text=content, engine=f"vision:{model}", warning=warning_msg)
                 else:
                     resp = client.post(endpoint, headers=headers, json=payload)
                     if resp.status_code >= 400:
@@ -381,99 +389,47 @@ def transcribe_page_with_vision(
                         ):
                             payload.pop("reasoning_effort", None)
                             continue
-                        last_warning = _format_http_error(resp.status_code, resp.text)
-                        if (
-                            resp.status_code in _TRANSIENT_HTTP_STATUSES
-                            and not use_ollama
-                            and attempt < max_attempts
-                        ):
-                            wait_s = 1.5 * attempt
-                            logger.info(
-                                "Vision API returned transient HTTP %d on %s; retrying in %.1fs (%d/%d)",
-                                resp.status_code,
-                                image_path.name,
-                                wait_s,
-                                attempt,
-                                max_attempts,
+                        if is_image_unsupported_error(resp.status_code, resp.text):
+                            reason = f"Provider rejected image input (HTTP {resp.status_code})"
+                            mark_model_image_capability(
+                                base_url, model, capable=False, reason=reason, source="runtime"
                             )
-                            if _sleep_cancellable(wait_s, cancel_event):
-                                return OCRResult(
-                                    text="",
-                                    confidence=None,
-                                    engine=f"vision:{model}",
-                                    available=True,
-                                    warning="Stopped by user",
-                                )
+                            return VisionPageResult(
+                                text="",
+                                engine=f"vision:{model}",
+                                warning=_format_http_error(resp.status_code, resp.text),
+                                image_unsupported=True,
+                            )
+                        last_warning = _format_http_error(resp.status_code, resp.text)
+                        if resp.status_code in _TRANSIENT_HTTP_STATUSES and not use_ollama and attempt < max_attempts:
+                            if _sleep_cancellable(1.5 * attempt, cancel_event):
+                                return VisionPageResult(text="", engine=f"vision:{model}", warning="Stopped by user")
                             continue
-                        return OCRResult(
-                            text="",
-                            confidence=None,
-                            engine=f"vision:{model}",
-                            available=True,
-                            warning=last_warning,
-                        )
-                    content, warning_msg = _parse_non_stream_response(
-                        resp.json(), use_ollama=use_ollama, model=model
-                    )
-                    return OCRResult(
-                        text=content,
-                        confidence=None,
-                        engine=f"vision:{model}",
-                        available=True,
-                        warning=warning_msg,
-                    )
+                        return VisionPageResult(text="", engine=f"vision:{model}", warning=last_warning)
+                    content, warning_msg = _parse_non_stream_response(resp.json(), use_ollama=use_ollama, model=model)
+                    content = sanitize_page_text(content)
+                    return VisionPageResult(text=content, engine=f"vision:{model}", warning=warning_msg)
             except (httpx.RemoteProtocolError, httpx.ReadError, httpx.ConnectError) as exc:
                 detail = str(exc).strip() or type(exc).__name__
                 last_warning = f"Vision AI connection dropped: {detail}"
                 if not use_ollama and attempt < max_attempts:
-                    wait_s = 1.5 * attempt
-                    logger.info(
-                        "Vision API connection error on %s (%s); retrying in %.1fs (%d/%d)",
-                        image_path.name,
-                        detail,
-                        wait_s,
-                        attempt,
-                        max_attempts,
-                    )
-                    if _sleep_cancellable(wait_s, cancel_event):
-                        return OCRResult(
-                            text="",
-                            confidence=None,
-                            engine=f"vision:{model}",
-                            available=True,
-                            warning="Stopped by user",
-                        )
+                    if _sleep_cancellable(1.5 * attempt, cancel_event):
+                        return VisionPageResult(text="", engine=f"vision:{model}", warning="Stopped by user")
                     continue
                 break
             except httpx.TimeoutException:
-                logger.warning("Vision AI timed out on %s (attempt %d/%d)", image_path.name, attempt, max_attempts)
                 last_warning = f"Vision AI timed out after {timeout_seconds}s."
                 if not use_ollama and attempt < max_attempts and time.monotonic() + 2.0 < deadline:
                     if _sleep_cancellable(1.5 * attempt, cancel_event):
-                        return OCRResult(
-                            text="",
-                            confidence=None,
-                            engine=f"vision:{model}",
-                            available=True,
-                            warning="Stopped by user",
-                        )
+                        return VisionPageResult(text="", engine=f"vision:{model}", warning="Stopped by user")
                     continue
                 break
             except Exception as exc:
                 detail = str(exc).strip() or type(exc).__name__
-                logger.warning("Vision AI failed on %s: %s", image_path.name, detail)
-                return OCRResult(
-                    text="",
-                    confidence=None,
-                    engine=f"vision:{model}",
-                    available=True,
-                    warning=f"Vision AI failed: {detail}",
-                )
+                return VisionPageResult(text="", engine=f"vision:{model}", warning=f"Vision AI failed: {detail}")
 
-    return OCRResult(
+    return VisionPageResult(
         text="",
-        confidence=None,
         engine=f"vision:{model}",
-        available=True,
         warning=last_warning or "Vision AI failed to read this page.",
     )

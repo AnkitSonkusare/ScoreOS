@@ -5,7 +5,7 @@ Content-Type: `application/json` (except multipart uploads & SSE streams).
 All error responses follow: `{ "error": { "code": "...", "message": "...", "details": ... } }`.
 
 ## 1. System & Health
-- `GET /health` — Backend status, SQLite check, Qdrant status, OCR engine status, version.
+- `GET /health` — Backend status, SQLite check, Qdrant status, version.
 - `GET /dashboard/summary` — Real DB metrics (`subjects_count`, `documents_count`, `indexed_documents_count`, `topics_count`, `completed_topics_count`, `chunks_count`, `embedded_chunks_count`, `current_semester`, `recent_subjects`, `recent_documents`, `active_jobs`, `recent_activity`, `ai_configured`, `embedding_configured`, `doc_type_breakdown`).
 - `WS /ws/events` — Real-time events: `job.updated`, `document.updated`, `system.notice`.
 
@@ -35,7 +35,7 @@ All error responses follow: `{ "error": { "code": "...", "message": "...", "deta
 - `PATCH /documents/{id}` — Update `subject_id`, `unit_id`, `topic_id`, `category`, `original_filename` label.
 - `DELETE /documents/{id}` — Deletes DB rows, FTS5 entries, Qdrant points, and local files safely.
 - `POST /documents/{id}/reprocess` — Retries/reprocesses document cleanly without duplicate indexing.
-- `GET /documents/{id}/pages` — Paginated extracted page text, tables, extraction method, OCR confidence, preview URL.
+- `GET /documents/{id}/pages` — Paginated extracted page text, tables, extraction method, confidence, preview URL.
 - `GET /documents/{id}/chunks` — Paginated semantic chunks with metadata & embedding status.
 - `GET /documents/{id}/assets` — Extracted images & page previews.
 - `POST /documents/from-note` — Body: `{ title, content, subject_id?, unit_id?, topic_id?, category? }`. Saves an AI explanation or note directly as a searchable Markdown document and queues indexing.
@@ -57,8 +57,8 @@ All error responses follow: `{ "error": { "code": "...", "message": "...", "deta
 - `POST /providers/{id}/test` — Calls `/models` or lightweight probe and checks configured chat/embedding model connectivity; returns status & latency.
 - `POST /providers/{id}/models` — Queries OpenAI-compatible `/models` endpoint for model picker assistance.
 - `POST /providers/fetch-models` — Live model-list preview using form values (`provider_type`, `base_url`, `api_key`, or saved `provider_id`).
-- `POST /providers/local-embeddings/download` — One-click download & activation of `intfloat/multilingual-e5-small` (~118 MB ONNX, requires `fastembed`).
-- `POST /providers/{id}/set-default` — Body: `{ role: "chat" | "image" | "ocr" | "embedding" }`.
+- `POST /providers/local-embeddings/install-and-download` — One-click auto-install of `fastembed` and download/activation of `intfloat/multilingual-e5-small` (SSE streaming progress).
+- `POST /providers/{id}/set-default` — Body: `{ role: "chat" | "image" | "embedding" }`.
 
 ## 6. AI Chat & Grounded RAG Conversations
 - `GET /chat/conversations` (`?subject_id=`)
@@ -66,7 +66,7 @@ All error responses follow: `{ "error": { "code": "...", "message": "...", "deta
 - `GET /chat/conversations/{id}` — Conversation detail + ordered messages + citations + attachments.
 - `PATCH /chat/conversations/{id}` — Rename or change scope.
 - `DELETE /chat/conversations/{id}`
-- `POST /chat/conversations/{id}/messages/stream` — Multipart or JSON (supports image/file attachments, `reasoning_mode`, `allow_general_knowledge`, `use_web_search`). Runs hybrid RAG retrieval scoped to conversation, detects syllabus gaps before calling the LLM, and streams SSE events:
+- `POST /chat/conversations/{id}/messages/stream` — Multipart or JSON (supports image/file attachments, `reasoning_mode`, `allow_general_knowledge`). Runs hybrid RAG retrieval scoped to conversation, detects syllabus gaps before calling the LLM, and streams SSE events:
   - `event: meta` (`user_message`, `assistant_message_id`, `retrieval_info`, `citations`, optional `syllabus_gap`)
   - `event: delta` (`{ content: "..." }`)
   - `event: done` (`assistant_message` including `duration_ms`)

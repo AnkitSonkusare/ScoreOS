@@ -10,7 +10,6 @@ from app.api.deps import AppContext, get_ctx
 from app.core.events import event_hub
 from app.core.exceptions import NotFoundError
 from app.database.session import get_db
-from app.document_processing.ocr.provider import get_ocr_provider, is_docling_available
 from app.document_processing.validators import resolve_safe_child
 from app.modules.registry import ModuleStatusResponse
 from app.schemas.system import (
@@ -45,15 +44,12 @@ def health_check(db: Session = Depends(get_db), ctx: AppContext = Depends(get_ct
         db.execute(text("SELECT 1"))
     except Exception:
         db_ok = False
-    ocr = get_ocr_provider(ctx.settings.ocr_engine)
     return HealthOut(
         status="ok" if db_ok else "degraded",
         app=ctx.settings.app_name,
         version=ctx.settings.app_version,
         database_ok=db_ok,
         vector_store_status=ctx.vector_store.status,
-        ocr_engine=ocr.name if ocr.is_available else "none",
-        docling_available=is_docling_available(),
     )
 
 

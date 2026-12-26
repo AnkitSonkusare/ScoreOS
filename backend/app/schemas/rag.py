@@ -53,7 +53,21 @@ class SearchResponse(BaseModel):
 
 class QuickSearchItem(BaseModel):
     id: str
-    type: Literal["subject", "topic", "document", "content"]
+    type: Literal[
+        "page",
+        "action",
+        "semester",
+        "subject",
+        "unit",
+        "topic",
+        "document",
+        "content",
+        "conversation",
+        "message",
+        "provider",
+        "module",
+        "backup",
+    ]
     title: str
     subtitle: str | None = None
     href: str
@@ -62,7 +76,14 @@ class QuickSearchItem(BaseModel):
 
 class QuickSearchResponse(BaseModel):
     query: str
-    subjects: list[QuickSearchItem]
-    topics: list[QuickSearchItem]
-    documents: list[QuickSearchItem]
+    subjects: list[QuickSearchItem] = Field(default_factory=list)
+    topics: list[QuickSearchItem] = Field(default_factory=list)
+    documents: list[QuickSearchItem] = Field(default_factory=list)
     content_hits: list[QuickSearchItem] = Field(default_factory=list)
+    semesters: list[QuickSearchItem] = Field(default_factory=list)
+    units: list[QuickSearchItem] = Field(default_factory=list)
+    conversations: list[QuickSearchItem] = Field(default_factory=list)
+    messages: list[QuickSearchItem] = Field(default_factory=list)
+    providers: list[QuickSearchItem] = Field(default_factory=list)
+    modules: list[QuickSearchItem] = Field(default_factory=list)
+    backups: list[QuickSearchItem] = Field(default_factory=list)

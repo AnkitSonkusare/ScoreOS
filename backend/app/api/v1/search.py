@@ -40,5 +40,6 @@ async def search_knowledge(
 def quick_search_route(
     q: str = Query("", max_length=200),
     db: Session = Depends(get_db),
+    ctx: AppContext = Depends(get_ctx),
 ) -> QuickSearchResponse:
-    return quick_search(db, q)
+    return quick_search(db, q, settings=ctx.settings)

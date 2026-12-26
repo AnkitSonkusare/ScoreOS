@@ -1,9 +1,9 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 from app.core.exceptions import ScoreOSError
-from app.document_processing.ocr.provider import OCRProvider
 from app.document_processing.parsers.base import ParsedDocument
 from app.document_processing.parsers.image_parser import parse_image
 from app.document_processing.parsers.office_parser import parse_docx, parse_pptx
@@ -18,13 +18,9 @@ def parse_document(
     document_id: str,
     data_dir: Path,
     assets_dir: Path,
-    ocr_provider: OCRProvider,
-    enable_docling: bool = False,
-    on_progress: object = None,
-    vision_ocr_fn: object = None,
-    force_vision_all_pages: bool = True,
-    smart_vision_hybrid: bool = False,
-    cancel_event: object = None,
+    on_progress: Any = None,
+    vision_fn: Any = None,
+    cancel_event: Any = None,
     vision_max_workers: int = 3,
 ) -> ParsedDocument:
     ext = file_ext.lower().lstrip(".")
@@ -34,12 +30,8 @@ def parse_document(
             document_id=document_id,
             data_dir=data_dir,
             assets_dir=assets_dir,
-            ocr_provider=ocr_provider,
-            enable_docling=enable_docling,
             on_progress=on_progress,
-            vision_ocr_fn=vision_ocr_fn,
-            force_vision_all_pages=True,
-            smart_vision_hybrid=False,
+            vision_fn=vision_fn,
             cancel_event=cancel_event,
             vision_max_workers=vision_max_workers,
         )
@@ -49,9 +41,8 @@ def parse_document(
             document_id=document_id,
             data_dir=data_dir,
             assets_dir=assets_dir,
-            ocr_provider=ocr_provider,
             on_progress=on_progress,
-            vision_ocr_fn=vision_ocr_fn,
+            vision_fn=vision_fn,
             cancel_event=cancel_event,
             vision_max_workers=vision_max_workers,
         )
@@ -61,9 +52,8 @@ def parse_document(
             document_id=document_id,
             data_dir=data_dir,
             assets_dir=assets_dir,
-            ocr_provider=ocr_provider,
             on_progress=on_progress,
-            vision_ocr_fn=vision_ocr_fn,
+            vision_fn=vision_fn,
             cancel_event=cancel_event,
             vision_max_workers=vision_max_workers,
         )
@@ -78,7 +68,7 @@ def parse_document(
             data_dir=data_dir,
             assets_dir=assets_dir,
             on_progress=on_progress,
-            vision_ocr_fn=vision_ocr_fn,
+            vision_fn=vision_fn,
             cancel_event=cancel_event,
             vision_max_workers=vision_max_workers,
         )
@@ -89,7 +79,7 @@ def parse_document(
             data_dir=data_dir,
             assets_dir=assets_dir,
             on_progress=on_progress,
-            vision_ocr_fn=vision_ocr_fn,
+            vision_fn=vision_fn,
             cancel_event=cancel_event,
             vision_max_workers=vision_max_workers,
         )
@@ -99,7 +89,6 @@ def parse_document(
             document_id=document_id,
             data_dir=data_dir,
             assets_dir=assets_dir,
-            ocr_provider=ocr_provider,
-            vision_ocr_fn=vision_ocr_fn,
+            vision_fn=vision_fn,
         )
     raise ScoreOSError(f"No parser registered for '.{ext}'", code="parser_missing", status_code=400)

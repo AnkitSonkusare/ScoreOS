@@ -52,6 +52,8 @@ class Conversation(Base, UUIDPrimaryKeyMixin, TimestampMixin):
         String(36), ForeignKey("syllabus_topics.id", ondelete="SET NULL"), nullable=True, index=True
     )
     is_pinned: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False, index=True)
+    summary_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    summary_msg_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
 
     messages: Mapped[list["Message"]] = relationship(
         back_populates="conversation",
@@ -75,6 +77,7 @@ class Message(Base, UUIDPrimaryKeyMixin):
     insufficient_context: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
     duration_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    refs_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utc_now, nullable=False, index=True
     )

@@ -63,7 +63,6 @@ async def upload_documents(
     unit_id: str | None = Form(None),
     topic_id: str | None = Form(None),
     category: str = Form("lecture_notes"),
-    ocr_only: bool = Form(False),
     db: Session = Depends(get_db),
     ctx: AppContext = Depends(get_ctx),
 ) -> DocumentUploadResponse:
@@ -76,7 +75,6 @@ async def upload_documents(
         unit_id=unit_id or None,
         topic_id=topic_id or None,
         category=category or "lecture_notes",
-        ocr_only=ocr_only,
     )
 
 
@@ -111,21 +109,14 @@ def delete_document(
 async def reprocess_document(
     document_id: str,
     embed_only: bool = Query(False),
-    vision_ocr: bool = Query(False),
-    ocr_only: bool = Query(False),
     db: Session = Depends(get_db),
     ctx: AppContext = Depends(get_ctx),
 ) -> ProcessingJobOut:
-    job_type = (
-        "ocr_only"
-        if ocr_only
-        else ("embed_only" if embed_only else ("vision_ocr" if vision_ocr else "reprocess"))
-    )
     return await document_service.reprocess_document(
         db,
         document_id,
         worker=ctx.worker,
-        job_type=job_type,
+        job_type="embed_only" if embed_only else "reprocess",
     )
 
 

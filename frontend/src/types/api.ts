@@ -96,8 +96,8 @@ export interface DocumentItem {
   status: string;
   progress: number;
   embedding_status: string;
-  ocr_used: boolean;
-  ocr_engine: string | null;
+  vision_used: boolean;
+  vision_engine: string | null;
   error_message: string | null;
   warnings: string[];
   metadata: Record<string, unknown>;
@@ -134,7 +134,7 @@ export interface DocumentPageItem {
   tables: { index: number; rows: number; markdown: string }[];
   preview_url: string | null;
   extraction_method: string;
-  ocr_confidence: number | null;
+  confidence: number | null;
   has_images: boolean;
   has_tables: boolean;
   duration_ms?: number | null;
@@ -214,12 +214,43 @@ export interface SearchResponse {
   retrieval_info: RetrievalInfo;
 }
 
+export type QuickSearchItemType =
+  | "page"
+  | "action"
+  | "semester"
+  | "subject"
+  | "unit"
+  | "topic"
+  | "document"
+  | "content"
+  | "conversation"
+  | "message"
+  | "provider"
+  | "module"
+  | "backup";
+
+export interface QuickSearchItem {
+  id: string;
+  type: QuickSearchItemType;
+  title: string;
+  subtitle: string | null;
+  href: string;
+  meta: string | null;
+}
+
 export interface QuickSearchResponse {
   query: string;
-  subjects: { id: string; type: "subject"; title: string; subtitle: string | null; href: string; meta: string | null }[];
-  topics: { id: string; type: "topic"; title: string; subtitle: string | null; href: string; meta: string | null }[];
-  documents: { id: string; type: "document"; title: string; subtitle: string | null; href: string; meta: string | null }[];
-  content_hits?: { id: string; type: "content"; title: string; subtitle: string | null; href: string; meta: string | null }[];
+  semesters?: QuickSearchItem[];
+  subjects: QuickSearchItem[];
+  units?: QuickSearchItem[];
+  topics: QuickSearchItem[];
+  documents: QuickSearchItem[];
+  content_hits?: QuickSearchItem[];
+  conversations?: QuickSearchItem[];
+  messages?: QuickSearchItem[];
+  providers?: QuickSearchItem[];
+  modules?: QuickSearchItem[];
+  backups?: QuickSearchItem[];
 }
 
 export type ProviderType =
@@ -245,14 +276,12 @@ export interface AIProvider {
   api_key_hint: string | null;
   chat_model: string | null;
   image_model: string | null;
-  ocr_model: string | null;
   embedding_model: string | null;
   temperature: number;
   max_tokens: number;
   timeout_seconds: number;
   is_default_chat: boolean;
   is_default_image: boolean;
-  is_default_ocr: boolean;
   is_default_embedding: boolean;
   is_local: boolean;
   is_enabled: boolean;
@@ -264,21 +293,22 @@ export interface AIProvider {
 }
 
 export interface SlotRouting {
-  role: "text" | "image" | "ocr" | "embedding";
+  role: "text" | "image" | "embedding";
   provider_id: string | null;
   provider_name: string | null;
   model: string | null;
   is_local: boolean;
   fallback_label: string | null;
+  fallback_provider_id?: string | null;
+  fallback_provider_name?: string | null;
+  fallback_model?: string | null;
   status: "configured" | "local_fallback" | "fallback_to_text" | "unconfigured";
 }
 
 export interface ProviderRoutingSummary {
   text: SlotRouting;
   image: SlotRouting;
-  ocr: SlotRouting;
   embedding: SlotRouting;
-  local_ocr_engine: string;
   local_embedding_available: boolean;
   local_embedding_cached: boolean;
   local_embedding_model: string;
@@ -292,7 +322,6 @@ export interface ProviderTestResult {
   models_found: number;
   chat_ok: boolean | null;
   image_ok: boolean | null;
-  ocr_ok: boolean | null;
   embedding_ok: boolean | null;
 }
 
@@ -318,6 +347,15 @@ export interface MessageAttachment {
   url: string;
 }
 
+export interface MessageRefItem {
+  kind: "document" | "subject" | "unit" | "topic";
+  id: string;
+  label: string;
+  origin: "uploaded" | "tagged";
+  meta?: string | null;
+  href?: string | null;
+}
+
 export interface ChatMessage {
   id: string;
   conversation_id: string;
@@ -332,6 +370,7 @@ export interface ChatMessage {
   duration_ms?: number | null;
   citations: Citation[];
   attachments: MessageAttachment[];
+  refs?: MessageRefItem[];
   created_at: string;
 }
 
@@ -346,6 +385,8 @@ export interface Conversation {
   topic_id: string | null;
   topic_title: string | null;
   is_pinned?: boolean;
+  summary_text?: string | null;
+  summary_msg_count?: number;
   message_count: number;
   created_at: string;
   updated_at: string;
@@ -377,7 +418,6 @@ export interface GeneralSettings {
   compact_mode: boolean;
   base_system_prompt: string;
   onboarding_completed: boolean;
-  enable_web_search?: boolean;
 }
 
 export interface LearnerProfile {
@@ -423,9 +463,9 @@ export interface StorageStats {
   documents_count: number;
   chunks_count: number;
   embedded_chunks_count: number;
-  ocr_engine_active: string;
-  docling_available: boolean;
   vector_store_status: string;
+  local_embedding_available?: boolean;
+  local_embedding_cached?: boolean;
 }
 
 export interface BackupItem {
@@ -457,7 +497,6 @@ export interface DashboardSummary {
   embedding_configured: boolean;
   embedding_provider_name: string | null;
   embedding_model: string | null;
-  ocr_engine_active: string;
 }
 
 export interface HealthInfo {
@@ -466,6 +505,40 @@ export interface HealthInfo {
   version: string;
   database_ok: boolean;
   vector_store_status: string;
-  ocr_engine: string;
-  docling_available: boolean;
+}
+
+export interface SyllabusUnitDraft {
+  unit_number: number;
+  title: string;
+  description?: string | null;
+  weightage?: number | null;
+  topics: string[];
+}
+
+export interface SyllabusDraftOut {
+  subject_id?: string | null;
+  subject_name: string;
+  code?: string | null;
+  semester_id?: string | null;
+  credits?: number | null;
+  max_marks?: number | null;
+  internal_marks_max?: number | null;
+  external_marks_max?: number | null;
+  exam_info?: string | null;
+  description?: string | null;
+  document_id?: string | null;
+  document_name?: string | null;
+  document_status?: string | null;
+  parser_used: string;
+  warnings: string[];
+  units: SyllabusUnitDraft[];
+}
+
+export interface SyllabusCommitResult {
+  subject_id: string;
+  subject_name: string;
+  created_subject: boolean;
+  units_added: number;
+  topics_added: number;
+  document_id?: string | null;
 }

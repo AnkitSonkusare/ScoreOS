@@ -203,10 +203,12 @@ class QdrantLocalAdapter:
         category: str | None = None,
         file_ext: str | None = None,
         embedding_model: str | None = None,
+        document_ids: list[str] | None = None,
+        exclude_document_ids: list[str] | None = None,
     ) -> list[dict[str, Any]]:
         if not self._available or self._client is None or not query_vector:
             return []
-        from qdrant_client.models import FieldCondition, Filter, MatchValue
+        from qdrant_client.models import FieldCondition, Filter, MatchAny, MatchValue
 
         col_name = self._collection_name(len(query_vector))
         with self._lock:
@@ -215,6 +217,7 @@ class QdrantLocalAdapter:
                 return []
 
             must: list[Any] = []
+            must_not: list[Any] = []
             if subject_id:
                 must.append(FieldCondition(key="subject_id", match=MatchValue(value=subject_id)))
             if unit_id:
@@ -229,8 +232,14 @@ class QdrantLocalAdapter:
                 must.append(
                     FieldCondition(key="embedding_model", match=MatchValue(value=embedding_model))
                 )
+            if document_ids:
+                must.append(FieldCondition(key="document_id", match=MatchAny(any=list(document_ids))))
+            if exclude_document_ids:
+                must_not.append(
+                    FieldCondition(key="document_id", match=MatchAny(any=list(exclude_document_ids)))
+                )
 
-            query_filter = Filter(must=must) if must else None
+            query_filter = Filter(must=must or None, must_not=must_not or None) if (must or must_not) else None
 
             # Support both newer query_points() and legacy search() APIs cleanly
             if hasattr(self._client, "query_points"):

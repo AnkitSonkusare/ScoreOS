@@ -24,7 +24,7 @@ No external cloud account, remote database, Docker daemon, or microservice clust
 │  │ Document Engine  │  │ Hybrid RAG Core  │  │ AI Provider Layer  │  │
 │  │ • Validators     │  │ • Chunker        │  │ • OpenAI-Compat    │  │
 │  │ • Parsers        │  │ • Embed Client   │  │ • OpenRouter/NIM   │  │
-│  │ • OCR Adapter    │  │ • Qdrant Adapter │  │ • Ollama/LM Studio │  │
+│  │ • Vision Reader  │  │ • Qdrant Adapter │  │ • Ollama/LM Studio │  │
 │  │ • Asset Store    │  │ • FTS5 BM25      │  │ • Secret Store     │  │
 │  │ • Async Worker   │  │ • RRF Fusion     │  │ • Prompt Guard     │  │
 │  └──────────────────┘  └──────────────────┘  └────────────────────┘  │
@@ -51,13 +51,12 @@ No external cloud account, remote database, Docker daemon, or microservice clust
 - `services/`: Business orchestration (`SubjectService`, `SyllabusService`, `DocumentService`, `SearchService`, `ChatService`, `ProviderService`, `SettingsService`, `StorageService`, `DashboardService`, `ActivityService`).
 - `document_processing/`:
   - `validators.py`: Extension allowlist, MIME sniffing sanity check, size limit, SHA-256 content hash for deduplication, safe filename sanitization.
-  - `parsers/`: Vision-first rendering pipeline: `PDFParser` (`pypdfium2` renders every PDF page to PNG), `OfficeParser` (`DOCX`/`PPTX` optionally converted via LibreOffice `soffice` when installed, or built-in Pillow page/slide renderer preserving tables & embedded images), `TextParser` (`TXT`/`MD` extracted directly as UTF-8 text; `CSV`/`XLSX` paginated to crisp PNG table images for Vision AI), `ImageParser` (color-preserving `PNG`/`JPG`/`WEBP` with Unicode-safe `cv2.imencode`), and shared `page_renderer.py` executing parallel Vision AI across visual/office pages (3 concurrent cloud pages; 1 for local Ollama/LM Studio; SSE streaming with `60s` stall-retry / `300s` budget).
+  - `parsers/`: Vision-first rendering pipeline with automatic text fallback: `PDFParser` (`pypdfium2` renders every PDF page to PNG and preserves embedded text fallback via `get_textpage()`), `OfficeParser` (`DOCX`/`PPTX` optionally converted via LibreOffice `soffice` when installed, or built-in Pillow page/slide renderer preserving embedded text & tables as fallback), `TextParser` (`TXT`/`MD` extracted directly as UTF-8 text; `CSV`/`XLSX` paginated to PNG table images with Markdown table fallback), `ImageParser` (`PNG`/`JPG`/`WEBP` via Vision AI), and shared `page_renderer.py` executing parallel Vision AI across visual/office pages (3 concurrent cloud pages; 1 for local Ollama/LM Studio; SSE streaming with `60s` stall-retry / `300s` budget).
   - `chunking/`: `SemanticChunker` preserving page references, section headers, tables, equations, Vision outputs, and cross-page sentence continuity carryover.
   - `indexing/`: `IndexingService` coordinating atomic SQLite chunk writes, FTS5 sync, contextual embedding headers (`[File | Subject | Section | Page]`), and Qdrant upsert/delete/payload-sync strictly keyed by `chunk_id`.
   - `worker.py`: `ProcessingQueue` backed by `asyncio` worker + SQLite `processing_jobs` table. On restart, stale in-flight jobs (`processing`, `extracting`, `chunking`, `indexing`) are safely marked `queued` and resumed automatically.
 - `rag/`:
   - `embeddings/`: `EmbeddingClient` (URL normalization + retry/backoff on transient 429/5xx) plus optional offline `fastembed` (`intfloat/multilingual-e5-small`, ~118 MB ONNX, 384-dim, 100+ languages).
-  - `web_search.py`: Zero-key opt-in DuckDuckGo HTML search helper used only when a student approves web search for a syllabus gap.
   - `vector_store.py`: `QdrantLocalAdapter` handling collection lifecycle dynamically by embedding dimension, thread-safe payload updates (`update_document_payload`, `clear_filter_field`), and alias fallback.
   - `retrievers/`: Two-tier `FTS5Retriever` (English + Hinglish stopwords, math symbol normalization, strict `AND` first with relaxed `OR` fallback, `section_title` boost), `VectorRetriever` (Qdrant cosine similarity with payload filters), and `HybridRetriever` merging via Reciprocal Rank Fusion (RRF), term-coverage/heading/phrase reranking, and calibrated low-confidence detection.
   - `context/`: `ContextAssembler` enforcing token budgets, adaptive source diversity across documents, untrusted-data framing, and numbered citation markers `[1]`, `[2]`, etc.
@@ -79,9 +78,9 @@ No external cloud account, remote database, Docker daemon, or microservice clust
   - `dashboard/`
   - `workspace/` (Subjects list, Subject Workspace tabs: Overview, Syllabus, Resources, Topics, Chats, Activity)
   - `library/` (Upload dropzone, grid/list browser, filters, Document Inspector drawer with KaTeX-formatted extracted pages, chunks, assets, timings, and reprocess action)
-  - `chat/` (Minimal study rail with unlimited pins, Library/Subject/Unit/Topic scope selector, Fast/Reasoning toggle, `rAF`-throttled streaming, compact `[1]` inline citations + hover cards, syllabus-gap ask-first prompts, opt-in web citations, and Save as Note)
+  - `chat/` (Minimal study rail with unlimited pins, Library/Subject/Unit/Topic scope selector, Fast/Reasoning toggle, `rAF`-throttled streaming, compact `[1]` inline citations + hover cards, Export PDF via print-ready light-mode iframe, syllabus-gap ask-first prompts, and Save as Note)
   - `modules-manager/` (Module Manager reading live manifests from backend registry)
-  - `settings/` (General + Stop All Processes + Web Search toggle, AI Providers w/ auto-fetched model dropdowns & 1-click offline embeddings download, Storage & Backup + Delete All Data, Academic Preferences)
+  - `settings/` (General + Stop All Processes, AI Providers w/ auto-fetched model dropdowns & 1-click offline embeddings download, Storage & Backup + Delete All Data, Academic Preferences)
 
 ## 4. Module Registry Design
 
@@ -109,7 +108,7 @@ Persisted enable/disable states live in `module_states` table in SQLite. Core mo
 ## 5. Key Data Flows
 
 ### Document Ingestion Flow
-`POST /api/v1/documents/upload` → Validate ext/size/MIME → Compute SHA-256 (dedup check) → Save original to `data/uploads/{doc_id}/{safe_name}` → Create `documents` (`uploaded`) + `processing_jobs` (`queued`) → Emit WS event → Background worker runs: `processing` → `extracting` (pages, tables, assets, OCR if scanned) → `chunking` (semantic chunks w/ page refs) → `indexing` (FTS5 sync + optional embeddings/Qdrant upsert) → `completed` (or `failed` with actionable error message).
+`POST /api/v1/documents/upload` → Validate ext/size/MIME → Compute SHA-256 (dedup check) → Save original to `data/uploads/{doc_id}/{safe_name}` → Create `documents` (`uploaded`) + `processing_jobs` (`queued`) → Emit WS event → Background worker runs: `processing` → `extracting` (Vision AI on rendered page images, with automatic embedded-text fallback if Vision is unconfigured/unavailable) → `chunking` (semantic chunks w/ page refs) → `indexing` (FTS5 sync + optional embeddings/Qdrant upsert) → `completed` (or `failed` with actionable error message).
 
 ### Hybrid RAG Chat Flow
 User submits message (+ optional attachments + scope: library / subject / topic) → Persist user message & attachments → Assemble query from prompt + subject/topic context → `HybridRetriever`: FTS5 BM25 + Qdrant dense search (when embedding provider ready & chunks embedded) → Reciprocal Rank Fusion → Filter by min relevance / token budget → `ContextAssembler` builds numbered `<retrieved_context>` block → `OpenAICompatibleAdapter` streams completion tokens via SSE → Frontend renders incrementally → Backend stores complete assistant message + `message_citations` rows linking exact `document_id`, `chunk_id`, `page_number`, and snippet → User clicks citation chip to open exact page/chunk in Source Inspector.

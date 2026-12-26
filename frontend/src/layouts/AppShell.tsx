@@ -22,7 +22,7 @@ import type { DashboardSummary, SettingsResponse } from "@/types/api";
 import { cn } from "@/utils/cn";
 
 const PRIMARY_NAV: NavItemSpec[] = [
-  { to: "/", label: "Dashboard", icon: LayoutDashboard, end: true, shortcut: "1" },
+  { to: "/dashboard", label: "Dashboard", icon: LayoutDashboard, shortcut: "1" },
   { to: "/workspace", label: "Workspace", icon: BookOpen, shortcut: "2" },
   { to: "/library", label: "Library", icon: FolderKanban, shortcut: "3" },
   { to: "/chat", label: "AI Chat", icon: MessageSquareText, shortcut: "4" },
@@ -288,7 +288,7 @@ export function AppShell() {
                     navigate("/");
                   }}
                   className="text-left cursor-pointer"
-                  aria-label="ScoreOS Dashboard"
+                  aria-label="ScoreOS Home"
                 >
                   <BrandLogo />
                 </button>

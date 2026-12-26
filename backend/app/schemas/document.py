@@ -68,8 +68,8 @@ class DocumentOut(BaseModel):
     status: str
     progress: int
     embedding_status: str
-    ocr_used: bool
-    ocr_engine: str | None
+    vision_used: bool = False
+    vision_engine: str | None = None
     error_message: str | None
     warnings: list[str] = Field(default_factory=list)
     metadata: dict[str, Any] = Field(default_factory=dict)
@@ -108,7 +108,7 @@ class DocumentPageOut(BaseModel):
     tables: list[dict[str, Any]] = Field(default_factory=list)
     preview_url: str | None = None
     extraction_method: str
-    ocr_confidence: float | None = None
+    confidence: float | None = None
     has_images: bool
     has_tables: bool
     duration_ms: int | None = None

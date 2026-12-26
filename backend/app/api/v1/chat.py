@@ -22,6 +22,7 @@ from app.schemas.chat import (
     ProviderTestResult,
     ProviderUpdate,
     SetDefaultProviderRequest,
+    SetFallbackRequest,
 )
 from app.services import chat_service
 
@@ -69,6 +70,15 @@ def set_default_provider(
     db: Session = Depends(get_db),
 ) -> ProviderOut:
     return chat_service.set_default_provider(db, provider_id, payload.role)
+
+
+@router.post("/providers/fallback", response_model=ProviderRoutingSummaryOut)
+def set_provider_fallback(
+    payload: SetFallbackRequest,
+    db: Session = Depends(get_db),
+    ctx: AppContext = Depends(get_ctx),
+) -> ProviderRoutingSummaryOut:
+    return chat_service.set_provider_fallback(db, payload.role, payload.provider_id, ctx.settings)
 
 
 @router.delete("/providers/{provider_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -438,13 +448,31 @@ def delete_conversation(conversation_id: str, db: Session = Depends(get_db)) -> 
     chat_service.delete_conversation(db, conversation_id)
 
 
+def _parse_id_list(raw: str) -> list[str]:
+    import json
+
+    if not raw:
+        return []
+    try:
+        parsed = json.loads(raw)
+        if isinstance(parsed, list):
+            return [str(x).strip() for x in parsed if str(x).strip()]
+    except Exception:
+        pass
+    return []
+
+
 @router.post("/chat/conversations/{conversation_id}/messages/stream")
 async def stream_message(
     conversation_id: str,
     content: str = Form(""),
     reasoning_mode: str = Form("fast"),
     allow_general_knowledge: bool = Form(False),
-    use_web_search: bool = Form(False),
+    mention_document_ids: str = Form("[]"),
+    mention_subject_ids: str = Form("[]"),
+    mention_unit_ids: str = Form("[]"),
+    mention_topic_ids: str = Form("[]"),
+    uploaded_document_ids: str = Form("[]"),
     files: list[UploadFile] | None = File(None),
     ctx: AppContext = Depends(get_ctx),
 ) -> StreamingResponse:
@@ -458,6 +486,11 @@ async def stream_message(
 
     factory = get_session_factory()
     safe_mode = "reasoning" if reasoning_mode == "reasoning" else "fast"
+    doc_ids = _parse_id_list(mention_document_ids)
+    uploaded_doc_ids = _parse_id_list(uploaded_document_ids)
+    subj_ids = _parse_id_list(mention_subject_ids)
+    unit_ids = _parse_id_list(mention_unit_ids)
+    topic_ids = _parse_id_list(mention_topic_ids)
 
     async def event_generator():
         with factory() as db:
@@ -472,7 +505,11 @@ async def stream_message(
                 is_regenerate=False,
                 reasoning_mode=safe_mode,
                 allow_general_knowledge=allow_general_knowledge,
-                use_web_search=use_web_search,
+                mention_document_ids=doc_ids or None,
+                uploaded_document_ids=uploaded_doc_ids or None,
+                mention_subject_ids=subj_ids or None,
+                mention_unit_ids=unit_ids or None,
+                mention_topic_ids=topic_ids or None,
             ):
                 yield chunk
 
