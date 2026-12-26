@@ -281,6 +281,7 @@ async def test_provider(
     db: Session,
     provider_id: str,
     secret_store: SecretStore,
+    settings: Settings | None = None,
 ) -> ProviderTestResult:
     row = db.query(AIProviderConfig).filter(AIProviderConfig.id == provider_id).first()
     if not row:
@@ -292,7 +293,11 @@ async def test_provider(
 
         t0 = time.perf_counter()
         try:
-            cache_dir = Path(__file__).resolve().parents[3] / "data" / "indexes" / "models" / "fastembed"
+            cache_dir = (
+                settings.indexes_dir / "models" / "fastembed"
+                if settings is not None
+                else Path(__file__).resolve().parents[3] / "data" / "indexes" / "models" / "fastembed"
+            )
             emb = await asyncio.to_thread(
                 embed_texts_local,
                 ["ScoreOS local embedding health check"],

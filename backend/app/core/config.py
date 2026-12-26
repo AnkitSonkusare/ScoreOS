@@ -13,7 +13,7 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_prefix="SCOREOS_",
-        env_file=str(REPO_ROOT / "backend" / ".env"),
+        env_file=(str(REPO_ROOT / ".env"), str(REPO_ROOT / "backend" / ".env")),
         env_file_encoding="utf-8",
         extra="ignore",
     )
@@ -27,7 +27,7 @@ class Settings(BaseSettings):
 
     data_dir: Path = REPO_ROOT / "data"
     max_upload_mb: int = 100
-    cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
+    cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173,http://localhost:8000,http://127.0.0.1:8000"
 
     ocr_engine: str = "auto"  # auto | rapidocr | paddleocr | tesseract | none (used only if ocr_allow_local_fallback=True)
     ocr_allow_local_fallback: bool = False  # Cloud OCR model only by default (no slow/noisy local OCR fallback)

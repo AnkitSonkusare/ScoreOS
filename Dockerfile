@@ -10,7 +10,9 @@ FROM python:3.12-slim AS runtime
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     SCOREOS_SERVE_FRONTEND=true \
-    SCOREOS_DATA_DIR=/app/data
+    SCOREOS_DATA_DIR=/app/data \
+    SCOREOS_USE_KEYRING=false \
+    HF_HUB_DISABLE_SYMLINKS_WARNING=1
 
 WORKDIR /app
 
@@ -21,7 +23,7 @@ RUN apt-get update \
 
 COPY backend/requirements.txt ./backend/requirements.txt
 RUN pip install --no-cache-dir --upgrade pip \
-    && pip install --no-cache-dir -r backend/requirements.txt
+    && pip install --no-cache-dir --prefer-binary -r backend/requirements.txt
 
 COPY backend/ ./backend/
 COPY --from=frontend-builder /app/frontend/dist ./frontend/dist

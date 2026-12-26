@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import importlib
 import logging
+import os
+import shutil
 import threading
 from pathlib import Path
 from typing import Any, Literal
@@ -9,9 +12,13 @@ from app.rag.embeddings.client import EmbeddingError, EmbeddingResult
 
 logger = logging.getLogger(__name__)
 
+# Avoid noisy symlink privilege warnings on standard Windows accounts
+os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
+
 DEFAULT_LOCAL_EMBEDDING_MODEL = "intfloat/multilingual-e5-small"
 MULTILINGUAL_E5_SMALL_HF_REPO = "Xenova/multilingual-e5-small"
 MULTILINGUAL_E5_SMALL_CACHE_MARKER = "multilingual-e5-small"
+MULTILINGUAL_E5_SMALL_EST_MB = 118.0
 
 _lock = threading.Lock()
 _custom_models_registered = False
@@ -19,13 +26,19 @@ _cached_model_key: tuple[str, str] | None = None
 _cached_model: Any = None
 
 
-def is_fastembed_available() -> bool:
+def get_fastembed_import_error() -> str | None:
+    """Returns None when fastembed is importable, otherwise the real import error message."""
+    importlib.invalidate_caches()
     try:
         import fastembed  # noqa: F401
 
-        return True
-    except Exception:
-        return False
+        return None
+    except Exception as exc:
+        return f"{type(exc).__name__}: {exc}"
+
+
+def is_fastembed_available() -> bool:
+    return get_fastembed_import_error() is None
 
 
 def get_default_fastembed_cache_dir() -> Path:
@@ -34,6 +47,56 @@ def get_default_fastembed_cache_dir() -> Path:
 
 def _cache_marker_for_model(model: str) -> str:
     return model.split("/")[-1].lower()
+
+
+def dir_has_complete_model(cache_dir: Path, model: str = DEFAULT_LOCAL_EMBEDDING_MODEL) -> bool:
+    """Checks that a real non-empty ONNX model file exists (not just an empty/partial folder)."""
+    if not cache_dir.exists():
+        return False
+    marker = _cache_marker_for_model(model)
+    for child in cache_dir.iterdir():
+        if child.is_dir() and marker in child.name.lower():
+            try:
+                if any(
+                    f.is_file() and f.suffix.lower() == ".onnx" and f.stat().st_size > 1_000_000
+                    for f in child.rglob("*.onnx")
+                ):
+                    return True
+            except OSError:
+                continue
+    return False
+
+
+def remove_incomplete_model_cache(cache_dir: Path, model: str = DEFAULT_LOCAL_EMBEDDING_MODEL) -> None:
+    """Deletes partial/interrupted model directories so retries download cleanly."""
+    if not cache_dir.exists():
+        return
+    marker = _cache_marker_for_model(model)
+    for child in list(cache_dir.iterdir()):
+        if child.is_dir() and marker in child.name.lower():
+            has_onnx = any(
+                f.is_file() and f.suffix.lower() == ".onnx" and f.stat().st_size > 1_000_000
+                for f in child.rglob("*.onnx")
+            )
+            if not has_onnx:
+                shutil.rmtree(child, ignore_errors=True)
+
+
+def model_cache_size_bytes(cache_dir: Path, model: str = DEFAULT_LOCAL_EMBEDDING_MODEL) -> int:
+    """Counts downloaded bytes for ``model`` inside ``cache_dir`` for live progress bars."""
+    if not cache_dir.exists():
+        return 0
+    marker = _cache_marker_for_model(model)
+    total = 0
+    for child in cache_dir.iterdir():
+        if child.is_dir() and marker in child.name.lower():
+            for f in child.rglob("*"):
+                if f.is_file():
+                    try:
+                        total += f.stat().st_size
+                    except OSError:
+                        pass
+    return total
 
 
 def _ensure_custom_models_registered() -> None:
@@ -68,26 +131,20 @@ def is_fastembed_model_cached(
     cache_dir: Path | None = None,
     model: str = DEFAULT_LOCAL_EMBEDDING_MODEL,
 ) -> bool:
-    """Checks whether the local ONNX embedding model is already cached on disk (avoids surprise downloads on low-end PCs)."""
+    """Returns True only when fastembed is importable AND a complete ONNX model is cached on disk."""
     if not is_fastembed_available():
         return False
-    marker = _cache_marker_for_model(model)
     dirs = [get_default_fastembed_cache_dir()]
     if cache_dir is not None:
         dirs.insert(0, cache_dir)
-    for d in dirs:
-        if d.exists() and any(marker in p.name.lower() for p in d.iterdir()):
-            return True
-    return False
+    return any(dir_has_complete_model(d, model) for d in dirs)
 
 
 def _get_model(model_name: str, cache_dir: Path) -> Any:
     global _cached_model_key, _cached_model
-    marker = _cache_marker_for_model(model_name)
-    # Reuse repo-level pre-downloaded model cache if present so isolated runs never re-download ~118 MB
     repo_cache = get_default_fastembed_cache_dir()
-    local_has_model = cache_dir.exists() and any(marker in p.name.lower() for p in cache_dir.iterdir())
-    repo_has_model = repo_cache.exists() and any(marker in p.name.lower() for p in repo_cache.iterdir())
+    local_has_model = dir_has_complete_model(cache_dir, model_name)
+    repo_has_model = dir_has_complete_model(repo_cache, model_name)
     effective_cache = repo_cache if (repo_has_model and not local_has_model) else cache_dir
     resolved = str(effective_cache.resolve())
     key = (model_name, resolved)

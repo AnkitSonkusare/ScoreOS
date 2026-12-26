@@ -82,7 +82,7 @@ async def test_provider(
     db: Session = Depends(get_db),
     ctx: AppContext = Depends(get_ctx),
 ) -> ProviderTestResult:
-    return await chat_service.test_provider(db, provider_id, ctx.secret_store)
+    return await chat_service.test_provider(db, provider_id, ctx.secret_store, settings=ctx.settings)
 
 
 @router.post("/providers/fetch-models", response_model=ProviderModelsResult)
@@ -94,28 +94,285 @@ async def fetch_models_preview(
     return await chat_service.fetch_provider_models_preview(db, payload, ctx.secret_store)
 
 
+def _install_fastembed_package(log_cb=None) -> tuple[bool, str]:
+    """Installs fastembed>=0.6.0 into the CURRENT running Python environment (sys.executable)."""
+    import importlib
+    import shutil
+    import subprocess
+    import sys
+
+    uv_bin = shutil.which("uv")
+    if uv_bin:
+        cmd = [uv_bin, "pip", "install", "--python", sys.executable, "fastembed>=0.6.0"]
+    else:
+        # Ensure pip exists inside venvs created without pip
+        probe = subprocess.run(
+            [sys.executable, "-m", "pip", "--version"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if probe.returncode != 0:
+            subprocess.run([sys.executable, "-m", "ensurepip", "--upgrade"], check=False)
+        cmd = [
+            sys.executable,
+            "-m",
+            "pip",
+            "install",
+            "--no-input",
+            "--prefer-binary",
+            "fastembed>=0.6.0",
+        ]
+
+    if log_cb:
+        log_cb(f"Running: {' '.join(cmd)}")
+    tail: list[str] = []
+    try:
+        proc = subprocess.Popen(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            bufsize=1,
+        )
+        assert proc.stdout is not None
+        for raw_line in proc.stdout:
+            line = raw_line.strip()
+            if not line:
+                continue
+            tail.append(line)
+            if len(tail) > 12:
+                tail.pop(0)
+            if log_cb:
+                log_cb(line)
+        code = proc.wait(timeout=600)
+    except Exception as exc:
+        return False, f"Failed to run installer: {exc}"
+
+    importlib.invalidate_caches()
+    if code != 0:
+        detail = "\n".join(tail[-5:]) or f"exit code {code}"
+        return False, f"Installing fastembed failed: {detail}"
+    return True, "fastembed installed successfully."
+
+
+@router.post("/providers/local-embeddings/install-and-download")
+async def install_and_download_local_embeddings(
+    ctx: AppContext = Depends(get_ctx),
+) -> StreamingResponse:
+    """SSE stream: auto-installs fastembed if missing, downloads E5-small (~118 MB), and activates it."""
+    import asyncio
+    import json
+    import threading
+    from app.rag.embeddings.local_embedder import (
+        DEFAULT_LOCAL_EMBEDDING_MODEL,
+        MULTILINGUAL_E5_SMALL_EST_MB,
+        dir_has_complete_model,
+        embed_texts_local,
+        get_fastembed_import_error,
+        is_fastembed_available,
+        model_cache_size_bytes,
+        remove_incomplete_model_cache,
+    )
+
+    loop = asyncio.get_running_loop()
+    queue: asyncio.Queue[tuple[str, dict[str, object]] | None] = asyncio.Queue()
+
+    def emit(event_name: str, payload: dict[str, object]) -> None:
+        loop.call_soon_threadsafe(queue.put_nowait, (event_name, payload))
+
+    def worker() -> None:
+        cache_dir = ctx.settings.indexes_dir / "models" / "fastembed"
+        installed_pkg = False
+        try:
+            emit(
+                "progress",
+                {
+                    "stage": "checking",
+                    "percent": 5,
+                    "downloaded_mb": 0.0,
+                    "total_mb": MULTILINGUAL_E5_SMALL_EST_MB,
+                    "message": "Checking Python environment for fastembed…",
+                },
+            )
+            import_err = get_fastembed_import_error()
+            if import_err is not None:
+                emit("log", {"line": f"fastembed not ready ({import_err}). Installing automatically…"})
+                emit(
+                    "progress",
+                    {
+                        "stage": "installing_pkg",
+                        "percent": 12,
+                        "downloaded_mb": 0.0,
+                        "total_mb": MULTILINGUAL_E5_SMALL_EST_MB,
+                        "message": "Installing optional fastembed package…",
+                    },
+                )
+                ok, msg = _install_fastembed_package(log_cb=lambda line: emit("log", {"line": line}))
+                if not ok:
+                    emit("error", {"message": msg})
+                    return
+                installed_pkg = True
+                post_err = get_fastembed_import_error()
+                if post_err is not None:
+                    emit(
+                        "error",
+                        {
+                            "message": (
+                                f"fastembed was installed, but Python still cannot import it ({post_err}). "
+                                "If on Windows, install Microsoft Visual C++ Redistributable (x64) and restart ScoreOS."
+                            )
+                        },
+                    )
+                    return
+                emit("log", {"line": "fastembed package ready!"})
+            else:
+                emit("log", {"line": "fastembed is already installed."})
+
+            cache_dir.mkdir(parents=True, exist_ok=True)
+            if not dir_has_complete_model(cache_dir, DEFAULT_LOCAL_EMBEDDING_MODEL):
+                remove_incomplete_model_cache(cache_dir, DEFAULT_LOCAL_EMBEDDING_MODEL)
+
+            stop_monitor = threading.Event()
+
+            def monitor_bytes() -> None:
+                while not stop_monitor.is_set():
+                    mb = round(model_cache_size_bytes(cache_dir, DEFAULT_LOCAL_EMBEDDING_MODEL) / (1024 * 1024), 1)
+                    frac = min(1.0, mb / MULTILINGUAL_E5_SMALL_EST_MB)
+                    pct = int(28 + frac * 60)
+                    emit(
+                        "progress",
+                        {
+                            "stage": "downloading_model",
+                            "percent": pct,
+                            "downloaded_mb": mb,
+                            "total_mb": MULTILINGUAL_E5_SMALL_EST_MB,
+                            "message": (
+                                f"Downloading {DEFAULT_LOCAL_EMBEDDING_MODEL} ({mb:.1f} / ~{MULTILINGUAL_E5_SMALL_EST_MB:.0f} MB)…"
+                            ),
+                        },
+                    )
+                    stop_monitor.wait(0.45)
+
+            emit(
+                "progress",
+                {
+                    "stage": "downloading_model",
+                    "percent": 28,
+                    "downloaded_mb": round(
+                        model_cache_size_bytes(cache_dir, DEFAULT_LOCAL_EMBEDDING_MODEL) / (1024 * 1024), 1
+                    ),
+                    "total_mb": MULTILINGUAL_E5_SMALL_EST_MB,
+                    "message": f"Downloading {DEFAULT_LOCAL_EMBEDDING_MODEL} (~{MULTILINGUAL_E5_SMALL_EST_MB:.0f} MB)…",
+                },
+            )
+            emit("log", {"line": f"Cache directory: {cache_dir}"})
+            mon_thread = threading.Thread(target=monitor_bytes, daemon=True)
+            mon_thread.start()
+            try:
+                res = embed_texts_local(
+                    ["warmup"],
+                    model=DEFAULT_LOCAL_EMBEDDING_MODEL,
+                    cache_dir=cache_dir,
+                    input_type="query",
+                )
+            finally:
+                stop_monitor.set()
+                mon_thread.join(timeout=1.5)
+
+            emit(
+                "progress",
+                {
+                    "stage": "activating",
+                    "percent": 94,
+                    "downloaded_mb": round(
+                        model_cache_size_bytes(cache_dir, DEFAULT_LOCAL_EMBEDDING_MODEL) / (1024 * 1024), 1
+                    ),
+                    "total_mb": MULTILINGUAL_E5_SMALL_EST_MB,
+                    "message": "Verifying ONNX model & activating local provider…",
+                },
+            )
+            if not is_fastembed_available() or not dir_has_complete_model(cache_dir, DEFAULT_LOCAL_EMBEDDING_MODEL):
+                emit("error", {"message": "Model download finished without a valid ONNX file. Please retry."})
+                return
+
+            factory = get_session_factory()
+            with factory() as db:
+                provider = chat_service.ensure_local_embedding_provider(db)
+                is_default = bool(provider.is_default_embedding) if provider else False
+                provider_id = provider.id if provider else None
+
+            emit(
+                "done",
+                {
+                    "ok": True,
+                    "model": res.model,
+                    "dimension": res.dimension,
+                    "provider_id": provider_id,
+                    "is_default": is_default,
+                    "installed_package": installed_pkg,
+                    "cache_dir": str(cache_dir),
+                    "downloaded_mb": round(
+                        model_cache_size_bytes(cache_dir, DEFAULT_LOCAL_EMBEDDING_MODEL) / (1024 * 1024), 1
+                    ),
+                },
+            )
+        except Exception as exc:
+            emit("error", {"message": str(exc)})
+        finally:
+            loop.call_soon_threadsafe(queue.put_nowait, None)
+
+    threading.Thread(target=worker, name="scoreos-fastembed-install", daemon=True).start()
+
+    async def event_stream():
+        while True:
+            item = await queue.get()
+            if item is None:
+                break
+            evt, payload = item
+            yield f"event: {evt}\ndata: {json.dumps(payload)}\n\n"
+
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
 @router.post("/providers/local-embeddings/download")
 async def download_local_embeddings(
     db: Session = Depends(get_db),
     ctx: AppContext = Depends(get_ctx),
 ) -> dict[str, object]:
-    """One-click download & activation of the ~118 MB offline Multilingual E5 Small ONNX model."""
+    """One-click install (if needed), download, and activation of Multilingual E5 Small (~118 MB)."""
     import asyncio
+    from app.core.exceptions import ScoreOSError
     from app.rag.embeddings.local_embedder import (
         DEFAULT_LOCAL_EMBEDDING_MODEL,
         embed_texts_local,
-        is_fastembed_available,
+        get_fastembed_import_error,
+        remove_incomplete_model_cache,
     )
 
-    if not is_fastembed_available():
-        from app.core.exceptions import ScoreOSError
+    if get_fastembed_import_error() is not None:
+        ok, msg = await asyncio.to_thread(_install_fastembed_package)
+        if not ok:
+            raise ScoreOSError(msg, code="fastembed_install_failed", status_code=500)
+        post_err = get_fastembed_import_error()
+        if post_err is not None:
+            raise ScoreOSError(
+                f"fastembed installed but cannot be imported: {post_err}",
+                code="fastembed_import_failed",
+                status_code=500,
+            )
 
-        raise ScoreOSError(
-            "fastembed is not installed in this Python environment. Install it from backend/requirements-optional.txt.",
-            code="fastembed_missing",
-            status_code=400,
-        )
     cache_dir = ctx.settings.indexes_dir / "models" / "fastembed"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    remove_incomplete_model_cache(cache_dir, DEFAULT_LOCAL_EMBEDDING_MODEL)
     res = await asyncio.to_thread(
         embed_texts_local,
         ["warmup"],
@@ -129,6 +386,7 @@ async def download_local_embeddings(
         "model": res.model,
         "dimension": res.dimension,
         "provider_id": provider.id if provider else None,
+        "is_default": bool(provider.is_default_embedding) if provider else False,
         "cache_dir": str(cache_dir),
     }
 

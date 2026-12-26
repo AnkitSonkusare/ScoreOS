@@ -106,6 +106,7 @@ export interface SSEHandlers {
   onDelta?: (content: string) => void;
   onDone?: (data: Record<string, unknown>) => void;
   onError?: (message: string) => void;
+  onEvent?: (eventName: string, data: Record<string, unknown>) => void;
 }
 
 export async function streamSSE(
@@ -155,6 +156,7 @@ export async function streamSSE(
     else if (eventName === "delta") handlers.onDelta?.(String(parsed.content ?? ""));
     else if (eventName === "done") handlers.onDone?.(parsed);
     else if (eventName === "error") handlers.onError?.(String(parsed.message ?? "Streaming error"));
+    handlers.onEvent?.(eventName, parsed);
   };
 
   while (true) {

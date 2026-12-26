@@ -25,8 +25,21 @@ class SecretStore:
         self._use_keyring = use_keyring
         self._fernet: Fernet | None = None
 
+    def _should_use_keyring(self) -> bool:
+        if not self._use_keyring:
+            return False
+        env_flag = os.environ.get("SCOREOS_USE_KEYRING", "").strip().lower()
+        if env_flag in ("0", "false", "no", "off"):
+            return False
+        # Skip OS keyring inside containers/headless Linux where DBus can hang
+        if Path("/.dockerenv").exists():
+            return False
+        if os.name != "nt" and not os.environ.get("DISPLAY") and not os.environ.get("DBUS_SESSION_BUS_ADDRESS"):
+            return False
+        return True
+
     def _load_or_create_key(self) -> bytes:
-        if self._use_keyring:
+        if self._should_use_keyring():
             try:
                 import keyring  # type: ignore
 

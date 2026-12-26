@@ -6,9 +6,14 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 from PIL import Image, ImageDraw, ImageFont
+import pytest
 
 from app.core.config import Settings
+from app.document_processing.ocr.provider import RapidOCRAdapter
 from app.main import create_app
+from app.rag.embeddings.local_embedder import is_fastembed_available
+
+_HAS_OPTIONAL_LOCAL_STACK = is_fastembed_available() and RapidOCRAdapter().is_available
 
 
 def _wait_for_doc(client: TestClient, doc_id: str, timeout_s: float = 45.0) -> dict:
@@ -44,6 +49,10 @@ def _make_text_png(lines: list[str]) -> bytes:
     return buf.getvalue()
 
 
+@pytest.mark.skipif(
+    not _HAS_OPTIONAL_LOCAL_STACK,
+    reason="Optional local packages (fastembed, rapidocr-onnxruntime) not installed.",
+)
 def test_real_local_rapidocr_and_fastembed_hybrid_rag(tmp_path: Path) -> None:
     cache_dir = Path(__file__).resolve().parents[2] / "data" / "indexes" / "models" / "fastembed"
     settings = Settings(

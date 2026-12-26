@@ -27,6 +27,9 @@ frontend/.env
 frontend/.env.local
 backend/.env
 
+# Internal planning docs
+prd.md
+
 # OS & editor
 .DS_Store
 Thumbs.db

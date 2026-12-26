@@ -25,7 +25,7 @@ import { Button } from "@/components/ui/Button";
 import { Input, Label, Select, Textarea } from "@/components/ui/FormControls";
 import { ConfirmDialog, Modal } from "@/components/ui/Overlay";
 import { Badge, Skeleton } from "@/components/ui/Primitives";
-import { api } from "@/services/apiClient";
+import { api, streamSSE } from "@/services/apiClient";
 import { useAppStore } from "@/stores/useAppStore";
 import type {
   AIProvider,
@@ -617,29 +617,76 @@ export function SettingsPage() {
     },
   });
 
-  const downloadLocalEmbMut = useMutation({
-    mutationFn: () =>
-      api.post<{ ok: boolean; model: string; dimension: number }>(
-        "/providers/local-embeddings/download"
-      ),
-    onSuccess: (res) => {
-      queryClient.invalidateQueries({ queryKey: ["providers"] });
-      queryClient.invalidateQueries({ queryKey: ["provider-routing"] });
-      queryClient.invalidateQueries({ queryKey: ["storage-stats"] });
-      pushToast({
-        title: "Offline embeddings ready",
-        description: `${res.model} (${res.dimension}-dim) cached locally and active.`,
-        variant: "success",
+  const [embModalOpen, setEmbModalOpen] = useState(false);
+  const [embRunning, setEmbRunning] = useState(false);
+  const [embStage, setEmbStage] = useState<"checking" | "installing_pkg" | "downloading_model" | "activating" | "done" | "error">("checking");
+  const [embPercent, setEmbPercent] = useState(0);
+  const [embDownloadedMb, setEmbDownloadedMb] = useState(0);
+  const [embTotalMb, setEmbTotalMb] = useState(118);
+  const [embMessage, setEmbMessage] = useState("Preparing offline embeddings setup…");
+  const [embLogs, setEmbLogs] = useState<string[]>([]);
+  const [embError, setEmbError] = useState<string | null>(null);
+  const [embSummary, setEmbSummary] = useState<{ model: string; dimension: number; is_default?: boolean } | null>(null);
+
+  const startOfflineEmbeddingsInstall = async () => {
+    setEmbModalOpen(true);
+    setEmbRunning(true);
+    setEmbStage("checking");
+    setEmbPercent(5);
+    setEmbDownloadedMb(0);
+    setEmbTotalMb(118);
+    setEmbMessage("Checking Python environment for fastembed…");
+    setEmbLogs([]);
+    setEmbError(null);
+    setEmbSummary(null);
+
+    try {
+      await streamSSE("/providers/local-embeddings/install-and-download", undefined, {
+        onEvent: (evt, payload) => {
+          if (evt === "progress") {
+            const st = String(payload.stage || "checking") as typeof embStage;
+            setEmbStage(st);
+            if (typeof payload.percent === "number") setEmbPercent(payload.percent);
+            if (typeof payload.downloaded_mb === "number") setEmbDownloadedMb(payload.downloaded_mb);
+            if (typeof payload.total_mb === "number") setEmbTotalMb(payload.total_mb);
+            if (payload.message) setEmbMessage(String(payload.message));
+          } else if (evt === "log" && payload.line) {
+            setEmbLogs((prev) => [...prev.slice(-24), String(payload.line)]);
+          } else if (evt === "done") {
+            setEmbStage("done");
+            setEmbPercent(100);
+            if (typeof payload.downloaded_mb === "number") setEmbDownloadedMb(payload.downloaded_mb);
+            setEmbMessage("Offline embeddings are downloaded, verified, and ready!");
+            setEmbSummary({
+              model: String(payload.model || "intfloat/multilingual-e5-small"),
+              dimension: Number(payload.dimension || 384),
+              is_default: Boolean(payload.is_default),
+            });
+            queryClient.invalidateQueries({ queryKey: ["providers"] });
+            queryClient.invalidateQueries({ queryKey: ["provider-routing"] });
+            queryClient.invalidateQueries({ queryKey: ["storage-stats"] });
+            queryClient.invalidateQueries({ queryKey: ["dashboard"] });
+            pushToast({
+              title: "Offline embeddings ready",
+              description: `${String(payload.model || "multilingual-e5-small")} (${Number(payload.dimension || 384)}-dim) active locally.`,
+              variant: "success",
+            });
+          } else if (evt === "error") {
+            setEmbStage("error");
+            const msg = String(payload.message || "Failed to install offline embeddings.");
+            setEmbError(msg);
+            setEmbMessage("Setup could not complete");
+          }
+        },
       });
-    },
-    onError: (err: Error) => {
-      pushToast({
-        title: "Could not download offline embeddings",
-        description: err.message,
-        variant: "error",
-      });
-    },
-  });
+    } catch (err) {
+      setEmbStage("error");
+      setEmbError(err instanceof Error ? err.message : String(err));
+      setEmbMessage("Connection lost while setting up offline embeddings");
+    } finally {
+      setEmbRunning(false);
+    }
+  };
 
   const stopAllMut = useMutation({
     mutationFn: () =>
@@ -1017,16 +1064,16 @@ export function SettingsPage() {
                     <Button
                       variant="secondary"
                       size="sm"
-                      disabled={downloadLocalEmbMut.isPending}
-                      onClick={() => downloadLocalEmbMut.mutate()}
+                      disabled={embRunning}
+                      onClick={() => startOfflineEmbeddingsInstall()}
                     >
-                      {downloadLocalEmbMut.isPending ? (
+                      {embRunning ? (
                         <Loader2 className="h-3.5 w-3.5 animate-spin" />
                       ) : (
                         <Download className="h-3.5 w-3.5" />
                       )}
-                      {downloadLocalEmbMut.isPending
-                        ? "Downloading (~118 MB)…"
+                      {embRunning
+                        ? "Downloading…"
                         : "Download Offline Embeddings"}
                     </Button>
                   )}
@@ -1643,6 +1690,139 @@ export function SettingsPage() {
                 <input type="checkbox" checked={pForm.is_default_embedding} onChange={(e) => setPForm({ ...pForm, is_default_embedding: e.target.checked })} />
                 Default for Embeddings
               </label>
+            </div>
+          )}
+        </div>
+      </Modal>
+
+      <Modal
+        open={embModalOpen}
+        onClose={() => {
+          if (!embRunning) setEmbModalOpen(false);
+        }}
+        title={
+          embStage === "done"
+            ? "Offline Embeddings Ready"
+            : embStage === "error"
+            ? "Offline Embeddings Setup Failed"
+            : "Downloading Offline Embeddings"
+        }
+        description="Installs fastembed automatically if missing and downloads Multilingual E5 Small (~118 MB ONNX, 100+ languages) for 100% offline search."
+        footer={
+          embStage === "error" ? (
+            <>
+              <Button variant="ghost" onClick={() => setEmbModalOpen(false)}>Close</Button>
+              <Button variant="primary" onClick={() => startOfflineEmbeddingsInstall()}>
+                <RefreshCw className="h-3.5 w-3.5" /> Retry
+              </Button>
+            </>
+          ) : (
+            <Button
+              variant={embStage === "done" ? "primary" : "secondary"}
+              disabled={embRunning}
+              onClick={() => setEmbModalOpen(false)}
+            >
+              {embRunning ? (
+                <>
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" /> Working…
+                </>
+              ) : (
+                "Done"
+              )}
+            </Button>
+          )
+        }
+      >
+        <div className="space-y-4">
+          {/* Progress Bar */}
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between text-[12px]">
+              <span className="font-medium text-[var(--text-primary)] truncate pr-3">{embMessage}</span>
+              <span className="font-mono text-[11px] text-[var(--text-secondary)] tabular-nums shrink-0">
+                {embPercent}%
+              </span>
+            </div>
+            <div className="h-2.5 w-full overflow-hidden rounded-full bg-[var(--surface-inset)] border border-[var(--border-subtle)]">
+              <div
+                className={`h-full rounded-full transition-all duration-300 ${
+                  embStage === "error"
+                    ? "bg-[var(--status-error)]"
+                    : embStage === "done"
+                    ? "bg-[var(--status-success)]"
+                    : "bg-[var(--accent-primary)]"
+                }`}
+                style={{ width: `${Math.max(4, Math.min(100, embPercent))}%` }}
+              />
+            </div>
+            <div className="flex items-center justify-between text-[11px] text-[var(--text-tertiary)] font-mono">
+              <span>
+                {embStage === "downloading_model" || embStage === "activating" || embStage === "done"
+                  ? `${embDownloadedMb.toFixed(1)} MB / ~${embTotalMb.toFixed(0)} MB`
+                  : "Local ONNX runtime setup"}
+              </span>
+              <span>intfloat/multilingual-e5-small</span>
+            </div>
+          </div>
+
+          {/* 4-Step Pipeline Status */}
+          <div className="rounded-[12px] border border-[var(--border-subtle)] bg-[var(--surface-panel)] divide-y divide-[var(--border-subtle)]">
+            {(
+              [
+                { id: "checking", label: "Check Python environment & fastembed" },
+                { id: "installing_pkg", label: "Install optional fastembed package (if missing)" },
+                { id: "downloading_model", label: "Download quantized ONNX model (~118 MB)" },
+                { id: "activating", label: "Verify 384-dim vectors & activate provider" },
+              ] as const
+            ).map((step, idx) => {
+              const order = ["checking", "installing_pkg", "downloading_model", "activating", "done"];
+              const currentIdx = embStage === "error" ? -1 : order.indexOf(embStage);
+              const isComplete = embStage === "done" || (currentIdx > idx);
+              const isActive = embStage !== "done" && embStage !== "error" && currentIdx === idx;
+              return (
+                <div key={step.id} className="flex items-center gap-3 px-3.5 py-2.5 text-[12.5px]">
+                  {isComplete ? (
+                    <CheckCircle2 className="h-4 w-4 text-[var(--status-success)] shrink-0" />
+                  ) : isActive ? (
+                    <Loader2 className="h-4 w-4 text-[var(--accent-primary)] animate-spin shrink-0" />
+                  ) : (
+                    <span className="h-4 w-4 rounded-full border border-[var(--border-strong)] shrink-0" />
+                  )}
+                  <span
+                    className={
+                      isComplete || isActive
+                        ? "font-medium text-[var(--text-primary)]"
+                        : "text-[var(--text-tertiary)]"
+                    }
+                  >
+                    {step.label}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+
+          {embSummary && embStage === "done" && (
+            <div className="rounded-[12px] border border-[var(--status-success)]/30 bg-[var(--status-success-soft)]/50 px-3.5 py-2.5 text-[12px] text-[var(--text-primary)]">
+              <strong>{embSummary.model}</strong> ({embSummary.dimension}-dim){" "}
+              {embSummary.is_default
+                ? "is now your active default embedding engine."
+                : "is cached and added to your providers. Click Use next to Embeddings to make it default."}
+            </div>
+          )}
+
+          {embError && (
+            <div className="rounded-[12px] border border-[var(--status-error)]/30 bg-[var(--status-error-soft)] px-3.5 py-2.5 text-[12px] text-[var(--status-error)] whitespace-pre-wrap">
+              {embError}
+            </div>
+          )}
+
+          {embLogs.length > 0 && (
+            <div className="rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2.5 max-h-32 overflow-y-auto font-mono text-[10.5px] leading-relaxed text-[var(--text-secondary)]">
+              {embLogs.map((line, i) => (
+                <div key={`${i}-${line.slice(0, 12)}`} className="break-all">
+                  {line}
+                </div>
+              ))}
             </div>
           )}
         </div>
