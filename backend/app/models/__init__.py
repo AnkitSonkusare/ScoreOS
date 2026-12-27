@@ -1,4 +1,11 @@
 from app.models.academic import Semester, Subject, SyllabusTopic, SyllabusUnit
+from app.models.adaptive import (
+    AdaptationSuggestion,
+    KnowledgeGap,
+    LearningSignal,
+    SubjectLearningProfile,
+    UsageEvent,
+)
 from app.models.chat import (
     AIProviderConfig,
     Conversation,
@@ -34,4 +41,9 @@ __all__ = [
     "LearnerProfile",
     "ModuleState",
     "ActivityLog",
+    "SubjectLearningProfile",
+    "KnowledgeGap",
+    "LearningSignal",
+    "AdaptationSuggestion",
+    "UsageEvent",
 ]

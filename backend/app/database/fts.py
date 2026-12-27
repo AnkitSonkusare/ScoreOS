@@ -39,9 +39,16 @@ _STOPWORDS = {
     "tell", "me", "give", "show", "explain", "define", "describe", "please",
     "my", "your", "our", "their", "about", "notes", "pdf", "document", "docs",
     "page", "topic", "subject", "difference", "between", "using", "based",
+    "most", "important", "best", "some", "any", "all", "everything", "something",
+    "start", "begin", "continue", "next", "more", "less", "again", "try", "retry",
+    "remaining", "left", "part", "one", "two", "go", "teach", "learn", "study",
+    "numerical", "numericals", "problem", "problems", "question", "questions",
+    "revision", "revise", "summary", "summarize", "overview", "brief", "quick",
+    "exam", "marks", "mark", "module", "unit", "chapter", "hi", "hello", "hey",
+    "ok", "okay", "yes", "sure", "pls",
     "kya", "hai", "hain", "ko", "ka", "ki", "ke", "se", "mein", "aur", "bhi",
     "batao", "samjhao", "mujhe", "mera", "mere", "meri", "ye", "wo", "iska",
-    "uska", "ek", "koi", "kaise", "kyu", "kyun", "par", "pe",
+    "uska", "ek", "koi", "kaise", "kyu", "kyun", "par", "pe", "dobara", "phir",
 }
 
 _MATH_SYMBOL_WORDS: tuple[tuple[str, str], ...] = (

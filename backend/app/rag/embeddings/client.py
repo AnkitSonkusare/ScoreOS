@@ -23,6 +23,8 @@ class EmbeddingResult:
     vectors: list[list[float]]
     dimension: int
     model: str
+    total_tokens: int = 0
+    tokens_estimated: bool = True
 
 
 class EmbeddingError(Exception):
@@ -49,6 +51,8 @@ async def embed_texts(
         headers["Authorization"] = f"Bearer {api_key}"
 
     all_vectors: list[list[float]] = []
+    exact_tokens = 0
+    saw_usage = False
     async with httpx.AsyncClient(timeout=timeout_seconds) as client:
         for i in range(0, len(texts), batch_size):
             batch = [t[:16000] if t else " " for t in texts[i : i + batch_size]]
@@ -73,6 +77,10 @@ async def embed_texts(
                 raise EmbeddingError(f"Embedding API returned HTTP {resp.status_code}: {detail}")
 
             data = resp.json()
+            usage = data.get("usage")
+            if isinstance(usage, dict) and (usage.get("total_tokens") or usage.get("prompt_tokens")):
+                exact_tokens += int(usage.get("total_tokens") or usage.get("prompt_tokens") or 0)
+                saw_usage = True
             items = data.get("data")
             if not isinstance(items, list) or len(items) != len(batch):
                 raise EmbeddingError("Embedding API returned an unexpected response format.")
@@ -84,4 +92,12 @@ async def embed_texts(
                 all_vectors.append([float(v) for v in vec])
 
     dimension = len(all_vectors[0]) if all_vectors else 0
-    return EmbeddingResult(vectors=all_vectors, dimension=dimension, model=model)
+    if not saw_usage:
+        exact_tokens = sum(max(1, round(len(t) / 4)) for t in texts if t)
+    return EmbeddingResult(
+        vectors=all_vectors,
+        dimension=dimension,
+        model=model,
+        total_tokens=exact_tokens,
+        tokens_estimated=not saw_usage,
+    )

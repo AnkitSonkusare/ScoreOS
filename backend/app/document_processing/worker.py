@@ -346,7 +346,19 @@ class ProcessingWorker:
                     db, job, doc, status="extracting", progress=20, message="Opening document and reading pages…"
                 )
                 vision_fn = None
-                vision_state: dict[str, object] = {"failures": 0, "disabled": False, "last_error": None}
+                vision_state: dict[str, object] = {
+                    "failures": 0,
+                    "disabled": False,
+                    "last_error": None,
+                    "input_tokens": 0,
+                    "output_tokens": 0,
+                    "calls": 0,
+                    "any_estimated": False,
+                    "duration_ms": 0,
+                    "provider_name": None,
+                    "model": None,
+                    "is_local": False,
+                }
                 vision_state_lock = threading.Lock()
                 vision_max_workers = 1
                 engine_label = "Direct text extraction (no Vision model)"
@@ -476,6 +488,14 @@ class ProcessingWorker:
                                 with vision_state_lock:
                                     c_info["failures"] = 0
                                     vision_state["failures"] = 0
+                                    vision_state["calls"] = int(vision_state["calls"]) + 1
+                                    vision_state["input_tokens"] = int(vision_state["input_tokens"]) + int(res.input_tokens or 0)
+                                    vision_state["output_tokens"] = int(vision_state["output_tokens"]) + int(res.output_tokens or 0)
+                                    if res.tokens_estimated:
+                                        vision_state["any_estimated"] = True
+                                    vision_state["provider_name"] = str(c_info["name"])
+                                    vision_state["model"] = str(c_info["model"])
+                                    vision_state["is_local"] = bool(c_info["is_local"])
                                 return res
 
                             last_res = res
@@ -572,6 +592,29 @@ class ProcessingWorker:
 
                 if vision_capability_note and vision_capability_note not in parsed.warnings:
                     parsed.warnings.insert(0, vision_capability_note)
+
+                if int(vision_state.get("calls") or 0) > 0:
+                    try:
+                        from app.services.usage_stats_service import record_usage_event
+
+                        v_inp = int(vision_state["input_tokens"])
+                        v_out = int(vision_state["output_tokens"])
+                        record_usage_event(
+                            db,
+                            purpose="vision_page",
+                            provider_name=str(vision_state["provider_name"] or "Vision AI"),
+                            model=str(vision_state["model"] or "vision"),
+                            is_local=bool(vision_state["is_local"]),
+                            subject_id=doc.subject_id,
+                            input_tokens=v_inp,
+                            output_tokens=v_out,
+                            total_tokens=v_inp + v_out,
+                            tokens_estimated=bool(vision_state["any_estimated"]),
+                            duration_ms=int((time.monotonic() - t_job_start) * 1000),
+                            commit=False,
+                        )
+                    except Exception:
+                        pass
 
                 # Fail honestly only when zero readable text could be extracted by Vision OR direct fallback
                 if parsed.word_count == 0 and doc.file_ext in ("pdf", "png", "jpg", "jpeg", "webp"):

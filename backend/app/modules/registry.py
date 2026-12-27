@@ -166,6 +166,22 @@ def build_default_registry() -> ModuleRegistry:
             capabilities=["hybrid_rag", "streaming", "citations", "attachments", "multi_provider"],
         )
     )
+    reg.register(
+        ModuleManifest(
+            id="adaptive_learning_agent",
+            name="Adaptive AI Learning Agent",
+            description="Personalizes AI Chat using student profile, pace, language, exam strategy, continuous signals, Suggest-then-Apply adaptations, and knowledge gaps.",
+            category="intelligence",
+            phase=2,
+            is_core=True,
+            is_implemented=True,
+            default_enabled=True,
+            nav_entry=NavEntry(label="Adaptive Learning", path="/settings?tab=academic", icon="Brain", group="system", order=60),
+            dependencies=["local_rag_chat"],
+            routes=["/settings?tab=academic"],
+            capabilities=["learner_profile", "signal_tracker", "suggest_then_apply", "knowledge_gaps", "exam_urgency"],
+        )
+    )
 
     # Planned Optional Modules (PRD Section 4.2 & Section 13 of prompt)
     planned_modules = [

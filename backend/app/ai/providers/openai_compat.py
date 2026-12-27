@@ -181,8 +181,9 @@ async def complete_chat_text(
     temperature: float = 0.2,
     max_tokens: int = 380,
     timeout_seconds: int = 18,
+    usage_out: dict[str, Any] | None = None,
 ) -> str:
-    """Fast non-streaming helper (used for rolling conversation memory compaction)."""
+    """Fast non-streaming helper (memory compaction, gap extraction, quick checks)."""
     endpoint = _chat_endpoint(base_url)
     headers = _build_headers(api_key, provider_type)
     payload: dict[str, Any] = {
@@ -209,6 +210,8 @@ async def complete_chat_text(
                     continue
                 raise AIProviderError(f"HTTP {resp.status_code}: {detail}")
             data = resp.json()
+            if usage_out is not None and isinstance(data.get("usage"), dict):
+                usage_out.update(data["usage"])
             choices = data.get("choices") or []
             if not choices:
                 return ""
@@ -231,6 +234,7 @@ async def stream_chat_completion(
     max_tokens: int | None = None,
     timeout_seconds: int = 180,
     reasoning_effort: str | None = None,
+    usage_out: dict[str, Any] | None = None,
 ) -> AsyncIterator[str]:
     """Streams delta text tokens from any OpenAI-compatible SSE chat completion endpoint."""
     endpoint = _chat_endpoint(base_url)
@@ -241,6 +245,8 @@ async def stream_chat_completion(
         "temperature": temperature,
         "stream": True,
     }
+    if usage_out is not None:
+        payload["stream_options"] = {"include_usage": True}
     # Only send max_tokens when explicitly > 0 so models run at full capacity by default
     if max_tokens is not None and max_tokens > 0:
         payload["max_tokens"] = max_tokens
@@ -248,16 +254,24 @@ async def stream_chat_completion(
         payload["reasoning_effort"] = reasoning_effort
 
     async with httpx.AsyncClient(timeout=httpx.Timeout(timeout_seconds, connect=15.0)) as client:
-        for attempt in range(2):
+        for attempt in range(3):
             try:
                 async with client.stream("POST", endpoint, headers=headers, json=payload) as resp:
                     if resp.status_code >= 400:
                         body = await resp.aread()
                         detail = body.decode("utf-8", errors="replace")[:400]
                         low = detail.lower()
-                        # Strip reasoning_effort gracefully if a strict provider rejects it
+                        # Strip optional fields gracefully if a strict provider rejects them
                         if (
-                            attempt == 0
+                            attempt < 2
+                            and resp.status_code in (400, 422)
+                            and "stream_options" in payload
+                            and any(t in low for t in ("stream_options", "include_usage", "unknown", "unrecognized", "extra"))
+                        ):
+                            payload.pop("stream_options", None)
+                            continue
+                        if (
+                            attempt < 2
                             and resp.status_code in (400, 422)
                             and "reasoning_effort" in payload
                             and any(t in low for t in ("reasoning", "unknown", "unrecognized", "extra"))
@@ -271,6 +285,8 @@ async def stream_chat_completion(
                     if "application/json" in content_type and "text/event-stream" not in content_type:
                         raw = await resp.aread()
                         data = json.loads(raw.decode("utf-8", errors="replace"))
+                        if usage_out is not None and isinstance(data.get("usage"), dict):
+                            usage_out.update(data["usage"])
                         choices = data.get("choices") or []
                         if choices:
                             msg = choices[0].get("message") or {}
@@ -297,6 +313,8 @@ async def stream_chat_completion(
                             err = chunk["error"]
                             msg = err.get("message", str(err)) if isinstance(err, dict) else str(err)
                             raise AIProviderError(msg)
+                        if usage_out is not None and isinstance(chunk.get("usage"), dict):
+                            usage_out.update(chunk["usage"])
                         choices = chunk.get("choices") or []
                         if not choices:
                             continue

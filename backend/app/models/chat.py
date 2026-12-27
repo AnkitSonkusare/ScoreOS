@@ -52,6 +52,8 @@ class Conversation(Base, UUIDPrimaryKeyMixin, TimestampMixin):
         String(36), ForeignKey("syllabus_topics.id", ondelete="SET NULL"), nullable=True, index=True
     )
     is_pinned: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False, index=True)
+    teaching_mode: Mapped[str] = mapped_column(String(24), default="auto", nullable=False)
+    session_language: Mapped[str | None] = mapped_column(String(60), nullable=True)
     summary_text: Mapped[str | None] = mapped_column(Text, nullable=True)
     summary_msg_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
 

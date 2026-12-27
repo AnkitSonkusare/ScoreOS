@@ -339,6 +339,31 @@ async def embed_document_chunks(
         chunk.is_embedded = True
         chunk.embedding_model = emb.model
     doc.embedding_status = "completed"
+    try:
+        from app.services.usage_stats_service import estimate_tokens, record_usage_event
+
+        est_local = sum(estimate_tokens(t) for t in texts_to_embed)
+        used_tokens = int(getattr(emb, "total_tokens", 0) or est_local)
+        used_estimated = bool(getattr(emb, "tokens_estimated", True))
+        used_local = emb_provider is None or emb.model == DEFAULT_LOCAL_EMBEDDING_MODEL or (
+            emb_provider is not None and emb_provider.provider_type == "local_fastembed"
+        )
+        record_usage_event(
+            db,
+            purpose="embeddings",
+            provider_name="Local FastEmbed" if used_local else (emb_provider.name if emb_provider else "Embeddings"),
+            model=emb.model,
+            is_local=used_local,
+            subject_id=doc.subject_id,
+            input_tokens=used_tokens,
+            output_tokens=0,
+            total_tokens=used_tokens,
+            tokens_estimated=used_estimated,
+            duration_ms=0,
+            commit=False,
+        )
+    except Exception:
+        pass
     db.commit()
     return "completed", fallback_note
 

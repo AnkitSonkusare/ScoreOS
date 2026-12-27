@@ -385,6 +385,8 @@ export interface Conversation {
   topic_id: string | null;
   topic_title: string | null;
   is_pinned?: boolean;
+  teaching_mode?: TeachingMode;
+  session_language?: string | null;
   summary_text?: string | null;
   summary_msg_count?: number;
   message_count: number;
@@ -394,6 +396,8 @@ export interface Conversation {
 
 export interface ConversationDetail extends Conversation {
   messages: ChatMessage[];
+  exam_hint?: string | null;
+  open_gaps_count?: number;
 }
 
 export interface ModuleManifestItem {
@@ -424,11 +428,178 @@ export interface LearnerProfile {
   display_name: string;
   preferred_language: string;
   secondary_language: string | null;
+  english_proficiency?: "basic" | "comfortable" | "fluent";
+  existing_knowledge_level?: "new_to_subject" | "mixed" | "strong";
   explanation_complexity: "beginner" | "intermediate" | "advanced" | "exam_focused";
   learning_pace: "slow" | "balanced" | "fast";
   teaching_style: "concise" | "detailed" | "step_by_step" | "socratic" | "examples_first";
   exam_orientation: "conceptual" | "balanced" | "marks_focused";
+  default_teaching_mode?: TeachingMode;
+  academic_goals?: string | null;
+  subject_interests?: string | null;
+  global_target_marks?: number | null;
+  adaptive_enabled?: boolean;
+  auto_exam_urgency?: boolean;
+  llm_gap_extractor_enabled?: boolean;
   updated_at?: string;
+}
+
+export type TeachingMode =
+  | "auto"
+  | "concept"
+  | "exam"
+  | "deep"
+  | "revision"
+  | "numerical"
+  | "doubt"
+  | "visual"
+  | "socratic";
+
+export interface SubjectLearningProfile {
+  id: string;
+  subject_id: string;
+  subject_name: string | null;
+  preferred_language: string | null;
+  explanation_complexity: "beginner" | "intermediate" | "advanced" | "exam_focused" | null;
+  learning_pace: "slow" | "balanced" | "fast" | null;
+  teaching_style: "concise" | "detailed" | "step_by_step" | "socratic" | "examples_first" | null;
+  exam_orientation: "conceptual" | "balanced" | "marks_focused" | null;
+  default_teaching_mode: TeachingMode | null;
+  notes: string | null;
+  updated_at: string;
+}
+
+export interface KnowledgeGapItem {
+  id: string;
+  subject_id: string | null;
+  subject_name: string | null;
+  unit_id: string | null;
+  topic_id: string | null;
+  topic_title: string | null;
+  gap_type: "understanding" | "notes_missing";
+  concept: string;
+  description: string | null;
+  source: string;
+  severity: "low" | "medium" | "high";
+  status: "open" | "improving" | "resolved" | "dismissed";
+  hit_count: number;
+  last_seen_at: string;
+  resolved_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AdaptationSuggestionItem {
+  id: string;
+  subject_id: string | null;
+  subject_name: string | null;
+  target_field: string;
+  suggested_value: string;
+  current_value: string | null;
+  reason: string;
+  evidence_count: number;
+  status: "pending" | "applied" | "dismissed";
+  created_at: string;
+}
+
+export interface SignalCountItem {
+  signal_type: string;
+  label: string;
+  count: number;
+  category: "positive" | "pace" | "style" | "confusion" | "quiz" | "navigation";
+}
+
+export interface ObservedPreferenceInsight {
+  dimension: string;
+  top_signal: string;
+  score_pct: number;
+  evidence_count: number;
+}
+
+export interface AdaptiveOverview {
+  profile: LearnerProfile;
+  subject_profiles: SubjectLearningProfile[];
+  pending_suggestions: AdaptationSuggestionItem[];
+  open_gaps_count: number;
+  notes_gaps_count: number;
+  resolved_gaps_count: number;
+  total_signals_30d: number;
+  signal_counts: SignalCountItem[];
+  observed_insights: ObservedPreferenceInsight[];
+  prompt_preview: string;
+  prompt_token_estimate: number;
+  active_exam_hint: string | null;
+  preview_subject_id: string | null;
+  preview_subject_name: string | null;
+}
+
+export interface UsageHistoryItem {
+  id: string;
+  purpose: string;
+  label: string;
+  provider_name: string;
+  model: string;
+  is_local: boolean;
+  subject_name: string | null;
+  input_tokens: number;
+  output_tokens: number;
+  total_tokens: number;
+  tokens_estimated: boolean;
+  duration_ms: number;
+  created_at: string;
+}
+
+export interface UsageStatsResponse {
+  window_days: number;
+  total_tokens: number;
+  input_tokens: number;
+  output_tokens: number;
+  exact_token_calls: number;
+  estimated_token_calls: number;
+  total_ai_calls: number;
+  total_ai_latency_ms: number;
+  avg_chat_latency_ms: number;
+  total_doc_processing_ms: number;
+  conversations_count: number;
+  user_messages_count: number;
+  assistant_messages_count: number;
+  documents_count: number;
+  pages_parsed_count: number;
+  by_purpose: {
+    purpose: string;
+    label: string;
+    calls: number;
+    input_tokens: number;
+    output_tokens: number;
+    total_tokens: number;
+    estimated_calls: number;
+    duration_ms: number;
+  }[];
+  by_model: {
+    provider_name: string;
+    model: string;
+    is_local: boolean;
+    calls: number;
+    input_tokens: number;
+    output_tokens: number;
+    total_tokens: number;
+    avg_duration_ms: number;
+    estimated_calls: number;
+  }[];
+  by_subject: {
+    subject_id: string | null;
+    subject_name: string;
+    total_tokens: number;
+    messages_count: number;
+    conversations_count: number;
+    open_gaps_count: number;
+  }[];
+  daily_series: {
+    date: string;
+    tokens: number;
+    ai_calls: number;
+  }[];
+  recent_history: UsageHistoryItem[];
 }
 
 export interface SettingsResponse {

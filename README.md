@@ -56,7 +56,7 @@ Most AI study tools upload all your files to someone else's cloud, lose track of
 - **Honest answers with citations** — AI answers cite exact page numbers with compact `[1]` pills and hover previews instead of inventing facts.
 - **Works with any AI provider** — Plug in free or paid API keys (OpenRouter, Gemini, Groq, NVIDIA NIM, OpenAI, Mistral, DeepSeek) or run 100% offline with Ollama / LM Studio.
 
-> **Version note:** This repository ships the **Base Edition (Phase 0 & Phase 1)** — Workspace, Syllabus Import, Document Library, Local Hybrid RAG, AI Study Chat, Settings, and Module Manager. Advanced Phase 3–7 modules appear honestly as **Planned** slots in the Module Manager (see [Roadmap](#-roadmap-planned-modules)).
+> **Version note:** This repository ships **Phase 0, Phase 1 & Phase 2** — Academic Workspace, Syllabus Import, Document Library, Local Hybrid RAG, AI Study Chat, **Adaptive AI Learning Agent** (inside AI Chat + Settings), **Usage & Tokens History** (under AI Providers), Settings, and Module Manager. Advanced Phase 3–7 modules appear honestly as **Planned** slots in the Module Manager (see [Roadmap](#-roadmap-planned-modules)).
 
 ---
 
@@ -287,11 +287,13 @@ Drag and drop multiple files at once — ScoreOS stores every original file safe
 A clean, distraction-free study chat built specifically for learning from your own notes:
 
 - **Scoped retrieval:** Choose **Entire Library**, a **Subject**, a specific **Unit**, or a **Topic** from the scope selector.
+- **Adaptive Teaching Modes & Language Switcher:** Switch between `Auto`, `Concept`, `Exam-Ready`, `Numerical`, `Visual`, `Deep`, `Revision`, `Socratic`, and `Doubt` modes or flip session language (`Default`, `English`, `Hinglish`, `Hindi`) right inside the composer bar without changing your global profile.
+- **Continuous Feedback Signals:** Subtle micro-chips under replies (`Helpful`, `Simpler`, `Too fast`, `Examples`, `Exam fmt`) feed the Adaptive AI Learning Agent so ScoreOS learns what output style helps you study fastest.
 - **`@`-Mentions & direct uploads:** Type `@` to target specific files, subjects, units, or topics — or attach documents straight inside chat (they are processed into your Library first and tagged with persistent `Uploaded:` / `@` badges).
 - **Fast / Reasoning toggle:** Use **Fast** for quick summaries or **Reasoning** for multi-step derivations and harder proofs.
 - **Clean inline citations:** Answers use compact `[1]`, `[2]` badges with instant hover previews and a toggleable **Sources** panel on the right.
 - **Syllabus-Gap Ask-First flow:** If you ask about a syllabus topic missing from your uploaded notes, ScoreOS pauses and asks whether you want it taught using general AI knowledge or skipped.
-- **Unlimited pinning & smart memory:** Pin important exam chats to the top; long sessions automatically roll older messages into a compact summary instead of forgetting them; empty unused chats auto-clean after 30 minutes.
+- **Unlimited pinning & token-smart memory:** Pin important exam chats to the top; long sessions keep the latest 4 messages verbatim while rolling older turns into a zero-token local summary so chats stay accurate without inflating input tokens; empty unused chats auto-clean after 30 minutes.
 - **Save as note & Export PDF:** Save any helpful reply back to your Library as a searchable Markdown note, or export the entire formatted conversation (including vector KaTeX math, code blocks, tables, and a Sources appendix) as a print-ready **A4 PDF**.
 
 <p align="center">
@@ -304,10 +306,10 @@ A clean, distraction-free study chat built specifically for learning from your o
 
 Configure every part of ScoreOS without editing config files:
 
-- **Independent task slots:** Assign separate providers/models for **Text (Chat)**, **Vision (Images & Pages)**, and **Embeddings**.
-- **Automatic Fallbacks:** Pick a backup provider for each slot so rate limits or temporary outages switch over smoothly.
+- **Independent task slots & fallbacks:** Assign separate providers/models (and automatic fallback backups) for **Text (Chat)**, **Vision (Images & Pages)**, and **Embeddings**.
+- **Usage & Tokens History (inside AI Providers):** Track total input/output tokens (showing exact provider counts verbatim and marking fallbacks `est.`), AI call counts & average response latency, daily Recharts trends, breakdowns by feature/model/subject, and recent per-call token history — with one-click Reset.
+- **Adaptive Learning (`Settings → Adaptive Learning`):** Configure your student profile, English proficiency, foundation level, preferred/secondary language, pace, teaching style, exam orientation, default chat mode, goals, and per-subject overrides. Inspect **Suggested Adaptations** (*Suggest-then-Apply* after 3+ consistent signals), expand **"What ScoreOS Knows About Me"** live prompt preview, toggle the optional background LLM gap extractor, and manage **Knowledge Gaps** (understanding gaps vs. missing notes).
 - **General:** Light/Dark theme, editable base AI system prompt, and **Stop All Processes**.
-- **Academic Preferences:** Explanation language, complexity level (`Beginner`, `Intermediate`, `Advanced`, `Exam-Focused`), learning pace, and teaching style.
 - **Storage & Backups:** Real disk usage breakdown, SQLite integrity check, one-click ZIP backups (excluding encryption keys), backup deletion, and confirmed **Delete All Data**.
 
 <p align="center">
@@ -365,7 +367,9 @@ flowchart LR
 | **Hybrid Local RAG** | Combines **contextualized Qdrant embeddings** (`[File \| Subject \| Section \| Page]` header prepended) with **two-tier SQLite FTS5** (`AND` query first → relaxed `OR` fallback, English + Hinglish stopwords, math symbol normalization like `∪`, `∫`, `⇒`). Results merge via **Reciprocal Rank Fusion (RRF)** with heading/phrase/term-coverage reranking, adaptive per-document diversity, and low-confidence rejection. |
 | **Optional Offline Embeddings** | [`local_embedder.py`](./backend/app/rag/embeddings/local_embedder.py) runs `intfloat/multilingual-e5-small` (384-dim quantized ONNX, 100+ languages) on CPU via `fastembed` with automatic `passage:`/`query:` prefixes and a one-click SSE installer/downloader. |
 | **Syllabus Import Engine** | [`syllabus_import_service.py`](./backend/app/services/syllabus_import_service.py) extracts uploaded files or pasted images/text, parses structured JSON with your Chat LLM (+ fallback provider), and drops gracefully to a deterministic regex parser when offline — always presenting an editable preview before committing to SQLite and syncing FTS5/Qdrant metadata. |
-| **Rolling Chat Memory & Failover** | Keeps the latest 8 messages verbatim while rolling older turns into a concise persisted `summary_text` (`0006` migration). If the primary provider fails before streaming starts, ScoreOS retries transparently on your configured fallback provider. |
+| **Rolling Chat Memory, Token Diet & Failover** | Keeps the latest 4 messages verbatim (with head/tail trimming only when history exceeds ~1,300 tokens), compacts older turns locally at zero LLM cost, deduplicates near-identical retrieved chunks, uses compact `[1] File p.3` headers, tightens system directives, and packs context within `2200` tokens. If the primary provider fails before streaming starts, ScoreOS retries transparently on your configured fallback. |
+| **Adaptive AI Learning Agent (Phase 2)** | Continuously tracks English/Hinglish confusion cues, feedback chips, mode/language switches, regenerate clicks, and syllabus-gap hits locally; surfaces transparent **Suggest-then-Apply** cards after 3+ consistent signals; tracks per-subject overrides and `exam_date` urgency (`≤ 10` days); injects a compact adaptive block directly into AI Chat without separate classroom pages. |
+| **Local Usage & Tokens Telemetry** | Captures exact provider `usage` JSON (via `stream_options: {"include_usage": true}` with automatic fallback retry) across Chat, Vision, Embeddings, and Background Gap Extractor, honestly flagging character-based estimates (`~chars/4`). |
 | **Secret Storage & Hygiene** | API keys are encrypted at rest with **Fernet** (`data/config/secret.key`, optional OS keyring), redacted from logs, excluded from ZIP backups, and never returned in plaintext to the frontend. |
 | **Accurate Progress Events** | Backend emits WebSocket `job.updated` events with monotonic parsed-page progress (`Parsed page N (done/total done)`) strictly after each page finishes parsing. |
 
@@ -374,7 +378,7 @@ flowchart LR
 ```text
 ScoreOS/
 ├── backend/
-│   ├── alembic/                      # SQLite schema migrations (0001–0007)
+│   ├── alembic/                      # SQLite schema migrations (0001–0009)
 │   ├── app/
 │   │   ├── ai/                       # OpenAI-compatible gateway, capability checker, prompts
 │   │   ├── api/v1/                   # FastAPI routers (academic, documents, search, chat, settings, modules)
@@ -466,7 +470,7 @@ ScoreOS uses a modular registry so future phases plug directly into the existing
 - [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) — System design & module boundaries
 - [`docs/DATABASE_SCHEMA.md`](./docs/DATABASE_SCHEMA.md) — SQLite schema & Alembic migrations
 - [`docs/API_DESIGN.md`](./docs/API_DESIGN.md) — REST, SSE & WebSocket contracts
-- [`docs/IMPLEMENTATION_PLAN.md`](./docs/IMPLEMENTATION_PLAN.md) — Phase 0 & Phase 1 execution roadmap
+- [`docs/IMPLEMENTATION_PLAN.md`](./docs/IMPLEMENTATION_PLAN.md) — Phase 0, Phase 1 & Phase 2 execution roadmap
 - [`CONTRIBUTING.md`](./CONTRIBUTING.md) — How to contribute
 
 ## License

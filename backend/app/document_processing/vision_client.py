@@ -35,6 +35,9 @@ class VisionPageResult:
     warning: str | None = None
     confidence: float | None = None
     image_unsupported: bool = False
+    input_tokens: int = 0
+    output_tokens: int = 0
+    tokens_estimated: bool = True
 
 
 _TRANSCRIPTION_PROMPT = (
@@ -171,9 +174,10 @@ def _read_sse_stream(
     has_reasoning = False
     loop_aborted = False
     total_len = 0
+    usage_info: dict[str, int] = {}
     for line in resp.iter_lines():
         if cancel_event is not None and cancel_event.is_set():  # type: ignore[union-attr]
-            return "", "Stopped by user", False
+            return "", "Stopped by user", False, usage_info
         if not line or not line.startswith("data:"):
             continue
         data_str = line[5:].strip()
@@ -185,10 +189,14 @@ def _read_sse_stream(
             obj = _json.loads(data_str)
         except Exception:
             continue
+        if isinstance(obj, dict) and isinstance(obj.get("usage"), dict):
+            u = obj["usage"]
+            usage_info["input_tokens"] = int(u.get("prompt_tokens") or 0)
+            usage_info["output_tokens"] = int(u.get("completion_tokens") or 0)
         if isinstance(obj, dict) and obj.get("error"):
             err = obj["error"]
             msg = err.get("message") if isinstance(err, dict) else str(err)
-            return "", f"Vision AI stream error: {msg}", False
+            return "", f"Vision AI stream error: {msg}", False, usage_info
         choices = obj.get("choices") or []
         if not choices:
             continue
@@ -219,6 +227,7 @@ def _read_sse_stream(
             content,
             f"Stopped repetition loop from '{model}' early (e.g. repeated &nbsp; / junk tokens).",
             True,
+            usage_info,
         )
     if not content and has_reasoning:
         return (
@@ -226,8 +235,9 @@ def _read_sse_stream(
             f"Model '{model}' returned thinking output without final content. "
             "Use a non-thinking instruct vision model for direct page transcription.",
             False,
+            usage_info,
         )
-    return content, None if content else "Vision AI returned empty text for this page.", False
+    return content, None if content else "Vision AI returned empty text for this page.", False, usage_info
 
 
 def transcribe_page_with_vision(
@@ -351,21 +361,26 @@ def transcribe_page_with_vision(
 
                         ctype = (resp.headers.get("content-type") or "").lower()
                         loop_aborted = False
+                        v_usage: dict[str, int] = {}
                         if "text/event-stream" in ctype or "ndjson" in ctype:
-                            content, warning_msg, loop_aborted = _read_sse_stream(
+                            content, warning_msg, loop_aborted, v_usage = _read_sse_stream(
                                 resp, model=model, cancel_event=cancel_event
                             )
                         else:
                             raw_body = resp.read().decode("utf-8", errors="replace")
                             if raw_body.lstrip().startswith("data:"):
-                                content, warning_msg, loop_aborted = _read_sse_stream(
+                                content, warning_msg, loop_aborted, v_usage = _read_sse_stream(
                                     httpx.Response(200, content=raw_body.encode("utf-8")),
                                     model=model,
                                     cancel_event=cancel_event,
                                 )
                             else:
+                                parsed_json = _json.loads(raw_body)
+                                if isinstance(parsed_json.get("usage"), dict):
+                                    v_usage["input_tokens"] = int(parsed_json["usage"].get("prompt_tokens") or 0)
+                                    v_usage["output_tokens"] = int(parsed_json["usage"].get("completion_tokens") or 0)
                                 content, warning_msg = _parse_non_stream_response(
-                                    _json.loads(raw_body), use_ollama=False, model=model
+                                    parsed_json, use_ollama=False, model=model
                                 )
                                 content = sanitize_page_text(content)
                         # If a repetition loop killed the page very early (< 120 chars), retry once cleanly
@@ -378,7 +393,15 @@ def transcribe_page_with_vision(
                             if _sleep_cancellable(0.8, cancel_event):
                                 return VisionPageResult(text="", engine=f"vision:{model}", warning="Stopped by user")
                             continue
-                        return VisionPageResult(text=content, engine=f"vision:{model}", warning=warning_msg)
+                        has_exact_v = bool(v_usage.get("input_tokens") or v_usage.get("output_tokens"))
+                        return VisionPageResult(
+                            text=content,
+                            engine=f"vision:{model}",
+                            warning=warning_msg,
+                            input_tokens=v_usage.get("input_tokens") or (max(1, round(len(_TRANSCRIPTION_PROMPT) / 4)) + 400),
+                            output_tokens=v_usage.get("output_tokens") or max(0, round(len(content) / 4)),
+                            tokens_estimated=not has_exact_v,
+                        )
                 else:
                     resp = client.post(endpoint, headers=headers, json=payload)
                     if resp.status_code >= 400:
@@ -406,9 +429,25 @@ def transcribe_page_with_vision(
                                 return VisionPageResult(text="", engine=f"vision:{model}", warning="Stopped by user")
                             continue
                         return VisionPageResult(text="", engine=f"vision:{model}", warning=last_warning)
-                    content, warning_msg = _parse_non_stream_response(resp.json(), use_ollama=use_ollama, model=model)
+                    resp_json = resp.json()
+                    content, warning_msg = _parse_non_stream_response(resp_json, use_ollama=use_ollama, model=model)
                     content = sanitize_page_text(content)
-                    return VisionPageResult(text=content, engine=f"vision:{model}", warning=warning_msg)
+                    if use_ollama:
+                        inp_v = int(resp_json.get("prompt_eval_count") or 0)
+                        out_v = int(resp_json.get("eval_count") or 0)
+                    else:
+                        u_obj = resp_json.get("usage") if isinstance(resp_json.get("usage"), dict) else {}
+                        inp_v = int(u_obj.get("prompt_tokens") or 0)
+                        out_v = int(u_obj.get("completion_tokens") or 0)
+                    has_exact_v = bool(inp_v or out_v)
+                    return VisionPageResult(
+                        text=content,
+                        engine=f"vision:{model}",
+                        warning=warning_msg,
+                        input_tokens=inp_v or (max(1, round(len(_TRANSCRIPTION_PROMPT) / 4)) + 400),
+                        output_tokens=out_v or max(0, round(len(content) / 4)),
+                        tokens_estimated=not has_exact_v,
+                    )
             except (httpx.RemoteProtocolError, httpx.ReadError, httpx.ConnectError) as exc:
                 detail = str(exc).strip() or type(exc).__name__
                 last_warning = f"Vision AI connection dropped: {detail}"

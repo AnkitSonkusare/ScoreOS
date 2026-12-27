@@ -418,13 +418,22 @@ function buildPrintHtml(opts: ExportChatPdfOptions): string {
       break-inside: avoid;
     }
 
+    .pdf-prose .scoreos-table-wrap {
+      margin: 10px 0 !important;
+      border: 1px solid #cbd5e1 !important;
+      border-radius: 8px !important;
+      overflow: visible !important;
+      box-shadow: none !important;
+      background: #ffffff !important;
+      break-inside: avoid;
+      page-break-inside: avoid;
+    }
+
     .pdf-prose table {
       width: 100% !important;
       border-collapse: collapse !important;
-      margin: 10px 0 !important;
+      margin: 0 !important;
       font-size: 9pt !important;
-      break-inside: avoid;
-      page-break-inside: avoid;
     }
 
     .pdf-prose th, .pdf-prose td {

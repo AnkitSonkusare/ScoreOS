@@ -153,6 +153,10 @@ class ConversationCreate(BaseModel):
     unit_id: str | None = None
     topic_id: str | None = None
     is_pinned: bool | None = None
+    teaching_mode: Literal[
+        "auto", "concept", "exam", "deep", "revision", "numerical", "doubt", "visual", "socratic"
+    ] | None = "auto"
+    session_language: str | None = Field(None, max_length=60)
 
 
 class ConversationUpdate(BaseModel):
@@ -162,6 +166,10 @@ class ConversationUpdate(BaseModel):
     unit_id: str | None = None
     topic_id: str | None = None
     is_pinned: bool | None = None
+    teaching_mode: Literal[
+        "auto", "concept", "exam", "deep", "revision", "numerical", "doubt", "visual", "socratic"
+    ] | None = None
+    session_language: str | None = Field(None, max_length=60)
 
 
 class CitationOut(BaseModel):
@@ -221,6 +229,8 @@ class ConversationOut(BaseModel):
     topic_id: str | None
     topic_title: str | None = None
     is_pinned: bool = False
+    teaching_mode: str = "auto"
+    session_language: str | None = None
     summary_text: str | None = None
     summary_msg_count: int = 0
     message_count: int = 0
@@ -230,3 +240,5 @@ class ConversationOut(BaseModel):
 
 class ConversationDetailOut(ConversationOut):
     messages: list[MessageOut] = Field(default_factory=list)
+    exam_hint: str | None = None
+    open_gaps_count: int = 0

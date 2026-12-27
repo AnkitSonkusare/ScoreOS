@@ -9,9 +9,118 @@ import { Check, Copy, FileText } from "lucide-react";
 import type { Citation } from "@/types/api";
 import { cn } from "@/utils/cn";
 
+const _LATEX_ENV_RE =
+  /(^|\n)[ \t]*(\\begin\{(?:align\*?|aligned|equation\*?|gather\*?|bmatrix|pmatrix|vmatrix|matrix|cases|split)\}[\s\S]*?\\end\{(?:align\*?|aligned|equation\*?|gather\*?|bmatrix|pmatrix|vmatrix|matrix|cases|split)\})[ \t]*(?=\n|$)/g;
+
 /**
- * Normalizes math delimiters & Markdown spacing across LLM / Vision outputs so
- * every page, chunk, and chat answer renders equations cleanly via KaTeX.
+ * Escapes bare `|` and `\|` inside inline math spans on Markdown table rows
+ * (`remark-gfm` otherwise splits `$|\psi\rangle$` or `$|\alpha|^2$` across columns
+ * and rejects the entire table, collapsing it into raw pipe text!).
+ */
+function repairMarkdownTables(text: string): string {
+  // 1. Restore collapsed single-line tables like: | A | B | |---|---| | 1 | 2 |
+  let out = text.replace(
+    /(\|[^\n|]+(?:\|[^\n|]+)+\|)[ \t]+(\|(?:\s*:?-{2,}:?\s*\|)+)/g,
+    "$1\n$2"
+  );
+  // Restore collapsed data rows right after a table separator row or previous row (`| |`)
+  out = out.replace(/(\|[ \t]*:?-{2,}:?[ \t]*\|(?:\s*:?-{2,}:?\s*\|)*)[ \t]+(\|)/g, "$1\n$2");
+
+  // 2. Process line by line: rewrite `$...$` pipes on any row containing pipes
+  const lines = out.split("\n");
+  const isSepLine = (ln: string) =>
+    /^\s*\|?(?:\s*:?-{2,}:?\s*\|)+\s*(?::?-{2,}:?\s*\|?)?\s*$/.test(ln) && ln.includes("-");
+
+  // Split any remaining single-line multi-row sequence after a separator line
+  const expanded: string[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const ln = lines[i];
+    if (
+      i > 0 &&
+      isSepLine(expanded[expanded.length - 1] || "") &&
+      ln.includes("| |") &&
+      ln.trim().startsWith("|")
+    ) {
+      const subRows = ln.split(/\|[ \t]+\|/).map((part, idx, arr) => {
+        let row = part.trim();
+        if (idx > 0 && !row.startsWith("|")) row = `| ${row}`;
+        if (idx < arr.length - 1 && !row.endsWith("|")) row = `${row} |`;
+        return row;
+      });
+      expanded.push(...subRows);
+      continue;
+    }
+    expanded.push(ln);
+  }
+
+  const fixedLines: string[] = [];
+  for (let i = 0; i < expanded.length; i++) {
+    const ln = expanded[i];
+    const trimmed = ln.trim();
+    const looksLikeTableRow =
+      trimmed.startsWith("|") && trimmed.endsWith("|") && trimmed.length > 2;
+    const prevIsTable =
+      fixedLines.length > 0 &&
+      fixedLines[fixedLines.length - 1].trim().startsWith("|") &&
+      fixedLines[fixedLines.length - 1].trim().endsWith("|");
+    const nextIsTable =
+      i + 1 < expanded.length &&
+      expanded[i + 1].trim().startsWith("|") &&
+      expanded[i + 1].trim().endsWith("|");
+
+    if (looksLikeTableRow && !isSepLine(trimmed)) {
+      // Ensure blank line before table start
+      if (!prevIsTable && fixedLines.length > 0 && fixedLines[fixedLines.length - 1].trim() !== "") {
+        fixedLines.push("");
+      }
+      // Replace `\|` -> `\Vert` and unescaped `|` -> `\vert` strictly inside inline `$...$`
+      const safeLine = ln.replace(/(?<!\\)\$(?!\$)((?:\\.|[^$\n\\])+?)(?<!\\)\$/g, (_m, inner: string) => {
+        const cleaned = inner.replace(/\\\|/g, " \\Vert ").replace(/(?<!\\)\|/g, " \\vert ");
+        return `$${cleaned}$`;
+      });
+      fixedLines.push(safeLine);
+      // Ensure blank line after table end
+      if (!nextIsTable && i + 1 < expanded.length && expanded[i + 1].trim() !== "") {
+        fixedLines.push("");
+      }
+    } else {
+      if (isSepLine(trimmed)) {
+        fixedLines.push(ln);
+        if (!nextIsTable && i + 1 < expanded.length && expanded[i + 1].trim() !== "") {
+          fixedLines.push("");
+        }
+      } else {
+        fixedLines.push(ln);
+      }
+    }
+  }
+  return fixedLines.join("\n");
+}
+
+/**
+ * Pulls trailing citations like `\text{ [3]}` or `\quad [1]` out of display math
+ * `$$...$$` so they render as clickable superscript badges beside the equation instead
+ * of awkward raw `[3]` text inside KaTeX math italics.
+ */
+function hoistCitationsFromDisplayMath(text: string): string {
+  return text.replace(/\$\$([\s\S]*?)\$\$/g, (_full, body: string) => {
+    const hoisted: string[] = [];
+    const cleaned = body.replace(
+      /(?:\\q?quad|\s)*\\text\{\s*(\[\d+(?:\s*,\s*\d+)*\])\s*\}\s*$/g,
+      (_m, cite: string) => {
+        hoisted.push(cite);
+        return "";
+      }
+    );
+    if (hoisted.length === 0) return `$$${body}$$`;
+    return `$$${cleaned.trimEnd()}$$\n${hoisted.join(" ")}`;
+  });
+}
+
+/**
+ * Normalizes math delimiters, GFM table pipes inside math, citations inside display
+ * equations, and Markdown spacing across LLM / Vision outputs so every page, chunk,
+ * and chat answer renders beautifully via KaTeX & GFM.
  * Leaves fenced code blocks and inline code untouched.
  */
 export function normalizeAcademicMarkdown(raw: string): string {
@@ -26,7 +135,7 @@ export function normalizeAcademicMarkdown(raw: string): string {
 
       // Split out inline code spans too
       const inlineParts = part.split(/(`[^`\n]*`)/g);
-      return inlineParts
+      const normalized = inlineParts
         .map((seg) => {
           if (seg.startsWith("`") && seg.endsWith("`")) return seg;
 
@@ -40,13 +149,23 @@ export function normalizeAcademicMarkdown(raw: string): string {
             const inner = expr.trim();
             return inner ? `$${inner}$` : "";
           });
+          // Wrap bare LaTeX math environments in $$...$$ when not already inside math
+          const mathSplit = s.split(/(\$\$[\s\S]*?\$\$)/g);
+          s = mathSplit
+            .map((chunk) => {
+              if (chunk.startsWith("$$")) return chunk;
+              return chunk.replace(_LATEX_ENV_RE, (_m, lead: string, env: string) => `${lead}\n$$\n${env}\n$$\n`);
+            })
+            .join("");
+          // Move \text{ [N]} citations outside $$...$$ equations
+          s = hoistCitationsFromDisplayMath(s);
           // Ensure headings after tight text have a blank line
           s = s.replace(/([^\n])\n(#{1,6}\s+)/g, "$1\n\n$2");
-          // Collapse excessive blank lines
-          s = s.replace(/\n{3,}/g, "\n\n");
           return s;
         })
         .join("");
+
+      return repairMarkdownTables(normalized).replace(/\n{3,}/g, "\n\n");
     })
     .join("");
 }
@@ -244,6 +363,11 @@ export function AcademicMarkdown({
         rehypePlugins={[[rehypeKatex, { throwOnError: false, strict: "ignore" }], rehypeHighlight]}
         components={{
           pre: ({ node: _node, ...props }) => <CodeBlock {...props} />,
+          table: ({ node: _node, children, ...props }) => (
+            <div className="scoreos-table-wrap">
+              <table {...props}>{children}</table>
+            </div>
+          ),
           a: ({ href, children, ...props }) => {
             if (href && href.startsWith("#scoreos-cite-")) {
               const num = Number(href.replace("#scoreos-cite-", ""));

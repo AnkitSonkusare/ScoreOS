@@ -174,6 +174,7 @@ export function ConfirmDialog({
   description,
   confirmLabel = "Delete",
   loading = false,
+  children,
 }: {
   open: boolean;
   onClose: () => void;
@@ -182,6 +183,7 @@ export function ConfirmDialog({
   description: string;
   confirmLabel?: string;
   loading?: boolean;
+  children?: React.ReactNode;
 }) {
   return (
     <Modal
@@ -201,6 +203,7 @@ export function ConfirmDialog({
       }
     >
       <p className="text-[13px] leading-relaxed text-[var(--text-secondary)]">{description}</p>
+      {children}
     </Modal>
   );
 }

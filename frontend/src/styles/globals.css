@@ -268,39 +268,78 @@
   font-size: 0.84rem;
   line-height: 1.55;
 }
+.scoreos-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  margin: 0.95em 0;
+  border-radius: 12px;
+  border: 1px solid var(--border-default);
+  background: var(--surface-panel);
+  box-shadow: var(--shadow-xs);
+}
 .scoreos-prose table {
   width: 100%;
   border-collapse: collapse;
   font-size: 0.875rem;
-  margin: 0.9em 0;
-  border: 1px solid var(--border-default);
-  border-radius: 10px;
-  overflow: hidden;
+  margin: 0;
+  line-height: 1.55;
 }
 .scoreos-prose th {
   background: var(--surface-subtle);
   text-align: left;
   font-weight: 600;
-  padding: 8px 12px;
+  color: var(--text-primary);
+  padding: 10px 14px;
   border-bottom: 1px solid var(--border-default);
+  border-right: 1px solid var(--border-subtle);
+  white-space: nowrap;
+}
+.scoreos-prose th:last-child,
+.scoreos-prose td:last-child {
+  border-right: none;
 }
 .scoreos-prose td {
-  padding: 8px 12px;
+  padding: 10px 14px;
+  vertical-align: top;
+  color: var(--text-primary);
   border-bottom: 1px solid var(--border-subtle);
+  border-right: 1px solid var(--border-subtle);
 }
-.scoreos-prose tr:last-child td {
+.scoreos-prose tbody tr:nth-child(even) {
+  background: color-mix(in srgb, var(--surface-subtle) 35%, transparent);
+}
+.scoreos-prose tbody tr:hover {
+  background: color-mix(in srgb, var(--accent-primary-soft) 45%, transparent);
+}
+.scoreos-prose tbody tr:last-child td {
   border-bottom: none;
 }
+.scoreos-prose hr {
+  border: none;
+  border-top: 1px solid var(--border-subtle);
+  margin: 1.25em 0;
+}
 .scoreos-prose blockquote {
-  border-left: 2.5px solid var(--accent-primary);
-  padding: 6px 14px;
+  border-left: 3px solid var(--accent-primary);
+  padding: 8px 14px;
   color: var(--text-secondary);
   background: var(--accent-primary-soft);
-  border-radius: 0 8px 8px 0;
+  border-radius: 0 10px 10px 0;
+}
+.scoreos-prose blockquote p {
+  margin: 0;
+}
+.scoreos-prose blockquote p + p {
+  margin-top: 0.5em;
 }
 .scoreos-prose .katex-display {
   overflow-x: auto;
-  padding: 10px 0;
+  overflow-y: hidden;
+  padding: 10px 12px;
+  margin: 0.7em 0;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--surface-subtle) 45%, transparent);
+  border: 1px solid var(--border-subtle);
 }
 
 .no-scrollbar::-webkit-scrollbar {

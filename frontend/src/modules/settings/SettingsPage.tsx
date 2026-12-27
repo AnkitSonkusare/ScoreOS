@@ -4,6 +4,7 @@ import { useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Archive,
+  Brain,
   CheckCircle2,
   ChevronDown,
   Database,
@@ -21,6 +22,8 @@ import {
   Trash2,
   Zap,
 } from "lucide-react";
+import { AdaptiveLearningTab } from "@/modules/settings/AdaptiveLearningTab";
+import { UsageTokensSection } from "@/modules/settings/UsageTokensSection";
 import { Button } from "@/components/ui/Button";
 import { Input, Label, Select, Textarea } from "@/components/ui/FormControls";
 import { ConfirmDialog, Modal } from "@/components/ui/Overlay";
@@ -436,28 +439,10 @@ export function SettingsPage() {
   });
 
   const [basePromptDraft, setBasePromptDraft] = useState("");
-  const [profileDraft, setProfileDraft] = useState({
-    display_name: "Student",
-    preferred_language: "English",
-    secondary_language: "",
-    explanation_complexity: "intermediate",
-    learning_pace: "balanced",
-    teaching_style: "step_by_step",
-    exam_orientation: "balanced",
-  });
 
   useEffect(() => {
     if (settingsData) {
       setBasePromptDraft(settingsData.general.base_system_prompt);
-      setProfileDraft({
-        display_name: settingsData.learner_profile.display_name,
-        preferred_language: settingsData.learner_profile.preferred_language,
-        secondary_language: settingsData.learner_profile.secondary_language || "",
-        explanation_complexity: settingsData.learner_profile.explanation_complexity,
-        learning_pace: settingsData.learner_profile.learning_pace,
-        teaching_style: settingsData.learner_profile.teaching_style,
-        exam_orientation: settingsData.learner_profile.exam_orientation,
-      });
     }
   }, [settingsData]);
 
@@ -888,9 +873,9 @@ export function SettingsPage() {
 
   const tabs: { id: SettingsTab; label: string; desc: string; icon: React.FC<{ className?: string }> }[] = [
     { id: "general", label: "General", desc: "Theme & prompt", icon: Sliders },
-    { id: "providers", label: "AI Providers", desc: "Models & keys", icon: KeyRound },
+    { id: "providers", label: "AI Providers", desc: "Models, keys & usage", icon: KeyRound },
+    { id: "academic", label: "Adaptive Learning", desc: "Profile & gaps", icon: Brain },
     { id: "storage", label: "Storage", desc: "Local DB & backups", icon: HardDrive },
-    { id: "academic", label: "Preferences", desc: "Language & pace", icon: Database },
   ];
 
   return (
@@ -1300,6 +1285,8 @@ export function SettingsPage() {
                   })}
                 </div>
               )}
+
+              <UsageTokensSection />
             </>
           )}
 
@@ -1457,92 +1444,7 @@ export function SettingsPage() {
             </div>
           )}
 
-          {tab === "academic" && (
-            <div className="surface-panel rounded-[var(--radius-md)] p-5 space-y-5">
-              <div>
-                <h3 className="text-[14px] font-semibold">Academic & Teaching Preferences</h3>
-                <p className="text-[12px] text-[var(--text-secondary)]">
-                  Applied directly to AI study sessions and prepared for the Phase 2 adaptive learner profile.
-                </p>
-              </div>
-              <div className="grid sm:grid-cols-2 gap-4">
-                <div>
-                  <Label>Display Name</Label>
-                  <Input
-                    value={profileDraft.display_name}
-                    onChange={(e) => setProfileDraft({ ...profileDraft, display_name: e.target.value })}
-                  />
-                </div>
-                <div>
-                  <Label>Preferred Language</Label>
-                  <Input
-                    value={profileDraft.preferred_language}
-                    onChange={(e) => setProfileDraft({ ...profileDraft, preferred_language: e.target.value })}
-                    placeholder="English, Hindi, Hinglish…"
-                  />
-                </div>
-                <div>
-                  <Label>Secondary Language (optional)</Label>
-                  <Input
-                    value={profileDraft.secondary_language}
-                    onChange={(e) => setProfileDraft({ ...profileDraft, secondary_language: e.target.value })}
-                  />
-                </div>
-                <div>
-                  <Label>Explanation Complexity</Label>
-                  <Select
-                    value={profileDraft.explanation_complexity}
-                    onChange={(e) => setProfileDraft({ ...profileDraft, explanation_complexity: e.target.value })}
-                  >
-                    <option value="beginner">Beginner (first principles)</option>
-                    <option value="intermediate">Intermediate (university standard)</option>
-                    <option value="advanced">Advanced (rigorous & formal)</option>
-                    <option value="exam_focused">Exam-Focused (marks-oriented)</option>
-                  </Select>
-                </div>
-                <div>
-                  <Label>Learning Pace</Label>
-                  <Select
-                    value={profileDraft.learning_pace}
-                    onChange={(e) => setProfileDraft({ ...profileDraft, learning_pace: e.target.value })}
-                  >
-                    <option value="slow">Slow & thorough</option>
-                    <option value="balanced">Balanced</option>
-                    <option value="fast">Fast & concise</option>
-                  </Select>
-                </div>
-                <div>
-                  <Label>Teaching Style</Label>
-                  <Select
-                    value={profileDraft.teaching_style}
-                    onChange={(e) => setProfileDraft({ ...profileDraft, teaching_style: e.target.value })}
-                  >
-                    <option value="step_by_step">Step by step</option>
-                    <option value="examples_first">Examples first</option>
-                    <option value="concise">Concise bullet summary</option>
-                    <option value="detailed">Detailed derivations</option>
-                    <option value="socratic">Socratic questioning</option>
-                  </Select>
-                </div>
-              </div>
-              <div className="flex justify-end pt-2 border-t border-[var(--border-subtle)]">
-                <Button
-                  variant="primary"
-                  size="sm"
-                  onClick={() =>
-                    saveSettingsMut.mutate({
-                      learner_profile: {
-                        ...profileDraft,
-                        secondary_language: profileDraft.secondary_language || null,
-                      },
-                    })
-                  }
-                >
-                  Save Preferences
-                </Button>
-              </div>
-            </div>
-          )}
+          {tab === "academic" && <AdaptiveLearningTab />}
         </div>
       </div>
 

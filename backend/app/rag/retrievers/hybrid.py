@@ -211,21 +211,144 @@ def search_fts5(
     return strict_hits
 
 
-def _compute_rerank_boost(item: dict[str, Any], query_terms: list[str], raw_query: str) -> float:
+def _compute_rerank_boost(
+    item: dict[str, Any],
+    query_terms: list[str],
+    raw_query: str,
+    boost_terms: list[str] | None = None,
+) -> float:
     """Lightweight CPU reranker signal combining term coverage, phrase hit, and heading match."""
-    if not query_terms:
-        return 0.0
     content_low = (item.get("content") or "").lower()
     section_low = (item.get("section_title") or "").lower()
     raw_low = raw_query.strip().lower()
+    boost = 0.0
 
-    matched_terms = sum(1 for t in query_terms if t.lower() in content_low or t.lower() in section_low)
-    coverage = matched_terms / len(query_terms)
-    heading_hits = sum(1 for t in query_terms if t.lower() in section_low)
-    heading_boost = min(0.012, heading_hits * 0.004)
-    phrase_boost = 0.01 if len(raw_low) >= 6 and raw_low in content_low else 0.0
-    strict_boost = 0.008 if item.get("strict_match") else 0.0
-    return coverage * 0.016 + heading_boost + phrase_boost + strict_boost
+    if query_terms:
+        matched_terms = sum(1 for t in query_terms if t.lower() in content_low or t.lower() in section_low)
+        coverage = matched_terms / len(query_terms)
+        heading_hits = sum(1 for t in query_terms if t.lower() in section_low)
+        heading_boost = min(0.012, heading_hits * 0.004)
+        phrase_boost = 0.01 if len(raw_low) >= 6 and raw_low in content_low else 0.0
+        strict_boost = 0.008 if item.get("strict_match") else 0.0
+        boost += coverage * 0.016 + heading_boost + phrase_boost + strict_boost
+
+    if boost_terms:
+        b_hits = sum(1 for t in boost_terms if t.lower() in content_low or t.lower() in section_low)
+        boost += min(0.010, (b_hits / len(boost_terms)) * 0.010)
+    return boost
+
+
+_MATH_CUE_TOKENS = (
+    "$$", "\\frac", "\\sqrt", "\\lambda", "\\hbar", "\\psi", "\\Delta",
+    "=", "kg", "m/s", "eV", "nm", "Hz", "example", "given", "calculate",
+    "find ", "solution", "numerical", "problem", "formula", "expression",
+)
+
+
+def fetch_scoped_study_chunks(
+    db: Session,
+    *,
+    intent: str,
+    top_k: int = 6,
+    subject_id: str | None = None,
+    unit_id: str | None = None,
+    topic_id: str | None = None,
+    topic_title: str | None = None,
+    after_pages_by_doc: dict[str, int] | None = None,
+) -> list[RetrievedChunkOut]:
+    """Zero-cost intelligent chunk selector for broad/starter/intent queries within a real scope.
+
+    Handles ``start_overview``, ``continue_next``, ``numerical``, ``formulas``,
+    ``derivation``, and ``exam_important`` without ever returning 0 excerpts when notes exist.
+    """
+    q = (
+        db.query(DocumentChunk, Document.original_filename, Subject.name, Document.category)
+        .join(Document, Document.id == DocumentChunk.document_id)
+        .outerjoin(Subject, Subject.id == DocumentChunk.subject_id)
+    )
+    if topic_id and db.query(DocumentChunk.id).filter(DocumentChunk.topic_id == topic_id).first():
+        q = q.filter(DocumentChunk.topic_id == topic_id)
+    elif unit_id and db.query(DocumentChunk.id).filter(DocumentChunk.unit_id == unit_id).first():
+        q = q.filter(DocumentChunk.unit_id == unit_id)
+    elif subject_id:
+        q = q.filter(DocumentChunk.subject_id == subject_id)
+
+    rows = q.order_by(DocumentChunk.page_number, DocumentChunk.chunk_index).all()
+    if not rows:
+        return []
+
+    # Prefer rich study notes over syllabus-only files when study chunks exist
+    non_syllabus = [r for r in rows if (r[3] or "").lower() != "syllabus"]
+    pool = non_syllabus if non_syllabus else rows
+
+    topic_terms = [t.lower() for t in extract_query_terms(topic_title or "")] if topic_title else []
+
+    def _base_score(ch: DocumentChunk) -> float:
+        text_low = (ch.content or "").lower()
+        sec_low = (ch.section_title or "").lower()
+        sc = 0.0
+        # Prefer substantial chunks over tiny headers
+        sc += min(1.0, len(text_low) / 900.0) * 0.4
+        if topic_terms:
+            hits = sum(1 for t in topic_terms if t in text_low or t in sec_low)
+            sc += (hits / len(topic_terms)) * 1.2
+        if intent == "numerical":
+            sc += sum(0.35 for tok in _MATH_CUE_TOKENS if tok.lower() in text_low)
+            if any(k in text_low for k in ("example", "calculate", "find ", "given:", "sol.", "numerical")):
+                sc += 1.4
+            if "$$" in (ch.content or "") or "\\frac" in (ch.content or ""):
+                sc += 0.9
+        elif intent in ("formulas", "derivation"):
+            if any(k in text_low for k in ("$$", "\\frac", "\\sqrt", "\\int", "\\partial", "expression", "derive", "proof", "theorem", "principle")):
+                sc += 1.8
+            sc += (ch.content or "").count("=") * 0.05
+        elif intent == "exam_important":
+            if any(k in text_low for k in ("important", "remember", "definition", "law", "principle", "experiment", "difference", "property", "$$")):
+                sc += 1.2
+        return sc
+
+    selected_rows: list[tuple[DocumentChunk, str, str | None, str | None]] = []
+    if intent == "continue_next" and after_pages_by_doc:
+        # Advance sequentially past the last cited page(s) in the conversation
+        after = [
+            r for r in pool
+            if (r[0].page_number or 0) > after_pages_by_doc.get(r[0].document_id, 0)
+        ]
+        selected_rows = (after if after else pool)[:top_k]
+    elif intent in ("numerical", "formulas", "derivation", "exam_important"):
+        ranked = sorted(pool, key=lambda r: _base_score(r[0]), reverse=True)
+        selected_rows = ranked[:top_k]
+    else:
+        # Balanced overview/start sampling from early -> middle -> key sections
+        if len(pool) <= top_k:
+            selected_rows = pool
+        elif topic_terms:
+            ranked = sorted(pool, key=lambda r: _base_score(r[0]), reverse=True)
+            selected_rows = sorted(ranked[:top_k], key=lambda r: (r[0].page_number or 0, r[0].chunk_index))
+        else:
+            step = max(1, len(pool) // top_k)
+            picked = [pool[i] for i in range(0, len(pool), step)][:top_k]
+            selected_rows = picked
+
+    return [
+        RetrievedChunkOut(
+            chunk_id=ch.id,
+            document_id=ch.document_id,
+            filename=fname,
+            subject_id=ch.subject_id,
+            subject_name=sname,
+            unit_id=ch.unit_id,
+            topic_id=ch.topic_id,
+            page_number=ch.page_number,
+            section_title=ch.section_title,
+            chunk_type=ch.chunk_type,
+            content=ch.content,
+            excerpt=_build_excerpt(ch.content),
+            score=round(max(0.55, 0.92 - idx * 0.04), 4),
+            source_type="keyword",
+        )
+        for idx, (ch, fname, sname, _cat) in enumerate(selected_rows)
+    ]
 
 
 async def hybrid_retrieve(
@@ -245,17 +368,24 @@ async def hybrid_retrieve(
     exclude_document_ids: list[str] | None = None,
     fastembed_cache_dir: Path | None = None,
     min_relevance_score: float = 0.25,
+    boost_terms: list[str] | None = None,
+    fts_extra_query: str | None = None,
 ) -> tuple[list[RetrievedChunkOut], RetrievalInfo]:
-    """Combines two-tier SQLite FTS5 BM25 + Qdrant Local dense search via RRF + CPU reranking."""
+    """Combines two-tier SQLite FTS5 BM25 + Qdrant Local dense search via RRF + CPU reranking.
+
+    Automatically uses the cached local FastEmbed model (``intfloat/multilingual-e5-small``)
+    when no remote embedding provider is configured so embedded Qdrant chunks are always active.
+    """
     candidate_k = max(top_k * 4, 24)
     query_terms = extract_query_terms(query)
     cache_dir = fastembed_cache_dir or get_default_fastembed_cache_dir()
 
     keyword_hits: list[dict[str, Any]] = []
     if mode in ("hybrid", "keyword"):
+        fts_q = f"{query} {fts_extra_query}".strip() if fts_extra_query else query
         keyword_hits = search_fts5(
             db,
-            query=query,
+            query=fts_q,
             limit=candidate_k,
             subject_id=subject_id,
             unit_id=unit_id,
@@ -281,13 +411,64 @@ async def hybrid_retrieve(
             )
             .first()
         )
-        if emb_provider is None or not emb_provider.embedding_model:
+        local_e5_ready = (
+            is_fastembed_model_cached(cache_dir)
+            and db.query(DocumentChunk)
+            .filter(
+                DocumentChunk.is_embedded.is_(True),
+                DocumentChunk.embedding_model == DEFAULT_LOCAL_EMBEDDING_MODEL,
+            )
+            .count()
+            > 0
+        )
+        if not vector_store.is_available:
+            semantic_reason = f"Local vector store unavailable: {vector_store.status}"
+        elif (emb_provider is None or not emb_provider.embedding_model) and local_e5_ready:
+            # Automatically activate cached local FastEmbed vectors so Qdrant is never left idle!
+            try:
+                emb = await asyncio.to_thread(
+                    embed_texts_local,
+                    [query],
+                    model=DEFAULT_LOCAL_EMBEDDING_MODEL,
+                    cache_dir=cache_dir,
+                    input_type="query",
+                )
+                if emb.vectors:
+                    vector_hits = vector_store.search(
+                        query_vector=emb.vectors[0],
+                        limit=candidate_k,
+                        subject_id=subject_id,
+                        unit_id=unit_id,
+                        topic_id=topic_id,
+                        category=category,
+                        file_ext=file_ext,
+                        embedding_model=emb.model,
+                        document_ids=document_ids,
+                        exclude_document_ids=exclude_document_ids,
+                    )
+                    if not vector_hits:
+                        vector_hits = vector_store.search(
+                            query_vector=emb.vectors[0],
+                            limit=candidate_k,
+                            subject_id=subject_id,
+                            unit_id=unit_id,
+                            topic_id=topic_id,
+                            category=category,
+                            file_ext=file_ext,
+                            embedding_model=None,
+                            document_ids=document_ids,
+                            exclude_document_ids=exclude_document_ids,
+                        )
+                    emb_model_used = emb.model
+                    semantic_available = True
+            except Exception as exc:
+                semantic_reason = f"Local vector search error: {exc}"
+                logger.warning("Local FastEmbed query fallback error: %s", exc)
+        elif emb_provider is None or not emb_provider.embedding_model:
             semantic_reason = (
                 "No embedding model is configured. Add an OpenAI-compatible provider with an "
-                "embedding model in Settings → AI Providers to enable semantic vector search."
+                "embedding model (or download Local Offline Embeddings) in Settings → AI Providers."
             )
-        elif not vector_store.is_available:
-            semantic_reason = f"Local vector store unavailable: {vector_store.status}"
         else:
             embedded_count = db.query(DocumentChunk).filter(DocumentChunk.is_embedded.is_(True)).count()
             if embedded_count == 0:
@@ -508,7 +689,7 @@ async def hybrid_retrieve(
             }
 
     for item in merged.values():
-        item["rrf_score"] += _compute_rerank_boost(item, query_terms, query)
+        item["rrf_score"] += _compute_rerank_boost(item, query_terms, query, boost_terms=boost_terms)
 
     ranked = sorted(merged.values(), key=lambda x: x["rrf_score"], reverse=True)[:top_k]
     max_rrf = max((item["rrf_score"] for item in ranked), default=1.0) or 1.0
@@ -520,11 +701,11 @@ async def hybrid_retrieve(
         any(t.lower() in (it.get("content") or "").lower() or t.lower() in (it.get("section_title") or "").lower() for t in query_terms)
         for it in ranked[:3]
     ) if query_terms and ranked else False
-    # Model-family calibration: E5 cosine similarities cluster tightly (~0.75-0.88),
-    # whereas OpenAI/BGE models sit lower (~0.15-0.55). Only enforce higher floor for E5.
+    # Model-family calibration: E5-small cosine similarities are anisotropic (unrelated text
+    # clusters around ~0.78–0.82 while true topical hits sit ≥ 0.84 or match FTS5 keywords).
     effective_min_score = min_relevance_score
     if semantic_available and emb_model_used and "e5" in emb_model_used.lower():
-        effective_min_score = max(min_relevance_score, 0.80)
+        effective_min_score = max(min_relevance_score, 0.84)
 
     low_confidence = False
     if not ranked:

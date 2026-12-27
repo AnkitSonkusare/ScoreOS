@@ -36,7 +36,7 @@ class Settings(BaseSettings):
     chunk_overlap_chars: int = 240
     chunk_min_chars: int = 80
     rag_top_k: int = 6
-    rag_context_token_budget: int = 3800
+    rag_context_token_budget: int = 2200
     rag_min_relevance_score: float = 0.25
     serve_frontend: bool = True
 

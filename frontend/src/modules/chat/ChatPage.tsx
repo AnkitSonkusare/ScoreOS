@@ -56,6 +56,7 @@ import type {
   SettingsResponse,
   Subject,
   SubjectDetail,
+  TeachingMode,
 } from "@/types/api";
 import { cn } from "@/utils/cn";
 import { exportChatToPdf } from "@/utils/exportChatPdf";
@@ -141,13 +142,6 @@ function groupConversationsByDate(items: Conversation[]) {
   return groups.filter((g) => g.items.length > 0);
 }
 
-function getScopeDotClass(scope: ScopeType): string {
-  if (scope === "topic") return "bg-[var(--accent-secondary)]";
-  if (scope === "unit") return "bg-indigo-500";
-  if (scope === "subject") return "bg-[var(--accent-primary)]";
-  return "bg-[var(--text-tertiary)]";
-}
-
 export function ChatPage() {
   const { conversationId } = useParams();
   const [searchParams] = useSearchParams();
@@ -218,6 +212,9 @@ export function ChatPage() {
   const [newSubjectId, setNewSubjectId] = useState(() => searchParams.get("subject") || "");
   const [newUnitId, setNewUnitId] = useState(() => searchParams.get("unit") || "");
   const [newTopicId, setNewTopicId] = useState(() => searchParams.get("topic") || "");
+  const [draftTeachingMode, setDraftTeachingMode] = useState<TeachingMode>("auto");
+  const [draftSessionLang, setDraftSessionLang] = useState<string>("");
+  const [feedbackByMsg, setFeedbackByMsg] = useState<Record<string, string>>({});
 
   // @-mentions and Library-first document upload progress
   const [mentions, setMentions] = useState<MentionChip[]>([]);
@@ -296,6 +293,8 @@ export function ChatPage() {
   const activeUnitId = detail ? detail.unit_id || "" : newUnitId;
   const activeTopicId = detail ? detail.topic_id || "" : newTopicId;
   const currentScopeType: ScopeType = detail ? detail.scope_type : newScopeType;
+  const activeTeachingMode: TeachingMode = (detail ? detail.teaching_mode : draftTeachingMode) || "auto";
+  const activeSessionLang: string = (detail ? detail.session_language : draftSessionLang) || "";
 
   const { data: subjectDetail } = useQuery({
     queryKey: ["subject", activeSubjectId],
@@ -506,6 +505,40 @@ export function ChatPage() {
       queryClient.invalidateQueries({ queryKey: ["conversations"] });
     },
   });
+
+  const updateAdaptiveMut = useMutation({
+    mutationFn: (payload: { teaching_mode?: TeachingMode; session_language?: string | null }) =>
+      api.patch<Conversation>(`/chat/conversations/${conversationId}`, payload),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["conversation", conversationId] });
+      queryClient.invalidateQueries({ queryKey: ["adaptive-overview"] });
+    },
+  });
+
+  const sendFeedbackSignal = async (msgId: string, signalType: string, label: string) => {
+    setFeedbackByMsg((prev) => ({ ...prev, [msgId]: signalType }));
+    try {
+      const res = await api.post<{ recorded: boolean; new_suggestions: number; message: string }>(
+        "/adaptive/signals",
+        {
+          signal_type: signalType,
+          subject_id: activeSubjectId || null,
+          topic_id: activeTopicId || null,
+          conversation_id: conversationId || null,
+          message_id: msgId,
+        }
+      );
+      queryClient.invalidateQueries({ queryKey: ["adaptive-overview"] });
+      queryClient.invalidateQueries({ queryKey: ["adaptive-gaps"] });
+      pushToast({
+        title: res.recorded ? `Feedback noted: ${label}` : label,
+        description: res.new_suggestions > 0 ? "New adaptation suggestion ready in Settings → Adaptive Learning." : undefined,
+        variant: res.recorded ? "success" : "info",
+      });
+    } catch {
+      // ignore non-blocking signal error
+    }
+  };
 
   const renameMut = useMutation({
     mutationFn: ({ id, title }: { id: string; title: string }) =>
@@ -888,6 +921,8 @@ export function ChatPage() {
           unit_id:
             newScopeType === "unit" || newScopeType === "topic" ? newUnitId || null : null,
           topic_id: newScopeType === "topic" ? newTopicId || null : null,
+          teaching_mode: draftTeachingMode,
+          session_language: draftSessionLang || null,
         });
         targetId = created.id;
         queryClient.invalidateQueries({ queryKey: ["conversations"] });
@@ -1623,6 +1658,24 @@ export function ChatPage() {
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0 ml-auto">
+            {detail?.exam_hint && (
+              <span
+                title={detail.exam_hint}
+                className="hidden xl:inline-flex items-center gap-1 rounded-full border border-[var(--status-warning)]/35 bg-[var(--status-warning-soft)]/50 px-2.5 py-1 text-[10.5px] font-medium text-[var(--status-warning)] max-w-[200px] truncate"
+              >
+                {detail.exam_hint.split("·")[0].trim()}
+              </span>
+            )}
+            {detail?.open_gaps_count && detail.open_gaps_count > 0 ? (
+              <Link
+                to="/settings?tab=academic"
+                title="View tracked weak spots in Adaptive Learning"
+                className="hidden lg:inline-flex items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--surface-panel)] px-2.5 py-1 text-[10.5px] font-medium text-[var(--text-secondary)] hover:text-[var(--accent-primary)] transition-colors"
+              >
+                <Brain className="h-3 w-3 text-[var(--accent-primary)]" />
+                {detail.open_gaps_count} gap{detail.open_gaps_count === 1 ? "" : "s"}
+              </Link>
+            ) : null}
             {detail?.summary_msg_count && detail.summary_msg_count > 0 ? (
               <span
                 title={detail.summary_text || "Earlier turns summarized into rolling memory"}
@@ -1951,6 +2004,36 @@ export function ChatPage() {
                                   {m.citations.length === 1 ? "" : "s"}
                                 </button>
                               )}
+                              {m.content && m.error_message !== "ai_provider_not_configured" && (
+                                <span className="inline-flex items-center gap-1 flex-nowrap">
+                                  {(
+                                    [
+                                      { type: "feedback_helpful", label: "Helpful" },
+                                      { type: "feedback_simpler", label: "Simpler" },
+                                      { type: "feedback_too_fast", label: "Too fast" },
+                                      { type: "feedback_more_examples", label: "Examples" },
+                                      { type: "feedback_exam_answer", label: "Exam fmt" },
+                                    ] as const
+                                  ).map((chip) => {
+                                    const picked = feedbackByMsg[m.id] === chip.type;
+                                    return (
+                                      <button
+                                        key={chip.type}
+                                        type="button"
+                                        onClick={() => sendFeedbackSignal(m.id, chip.type, chip.label)}
+                                        className={cn(
+                                          "inline-flex h-6 shrink-0 items-center whitespace-nowrap rounded-full border px-2 text-[10.5px] cursor-pointer transition-colors",
+                                          picked
+                                            ? "border-[var(--accent-primary)] bg-[var(--accent-primary-soft)] text-[var(--accent-primary)] font-medium"
+                                            : "border-[var(--border-subtle)] bg-transparent text-[var(--text-tertiary)] hover:border-[var(--border-default)] hover:text-[var(--text-primary)]"
+                                        )}
+                                      >
+                                        {chip.label}
+                                      </button>
+                                    );
+                                  })}
+                                </span>
+                              )}
                             </div>
                           )}
                         </div>
@@ -2180,7 +2263,11 @@ export function ChatPage() {
                     handleSend();
                   }
                 }}
-                placeholder={`Ask ScoreOS about ${scopeSummaryLabel}… (type @ to target files or units)`}
+                placeholder={
+                  scopeSummaryLabel.length > 36
+                    ? `Ask ScoreOS about "${scopeSummaryLabel.slice(0, 34)}…" (type @ to target)`
+                    : `Ask ScoreOS about ${scopeSummaryLabel}… (type @ to target files or units)`
+                }
                 className="no-focus-ring w-full resize-none border-0 bg-transparent text-[14.5px] leading-[1.55] text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)] focus:outline-none focus-visible:outline-none overflow-y-auto max-h-[180px]"
               />
 
@@ -2207,15 +2294,45 @@ export function ChatPage() {
                       e.target.value = "";
                     }}
                   />
-                  <span
-                    title={scopeSummaryLabel}
-                    className="inline-flex h-7 items-center gap-1.5 rounded-full bg-[var(--surface-subtle)] border border-[var(--border-subtle)] px-2.5 text-[11px] font-medium text-[var(--text-secondary)] max-w-[230px]"
+                  {/* Compact Teaching Mode & Session Language Pills */}
+                  <Select
+                    aria-label="Teaching mode"
+                    title="Teaching mode for this chat"
+                    value={activeTeachingMode}
+                    onChange={(e) => {
+                      const mode = e.target.value as TeachingMode;
+                      if (detail) updateAdaptiveMut.mutate({ teaching_mode: mode });
+                      else setDraftTeachingMode(mode);
+                    }}
+                    className="h-7 w-[132px] shrink-0"
                   >
-                    <span
-                      className={cn("h-1.5 w-1.5 rounded-full shrink-0", getScopeDotClass(currentScopeType))}
-                    />
-                    <span className="truncate">{scopeSummaryLabel}</span>
-                  </span>
+                    <option value="auto">Auto mode</option>
+                    <option value="concept">Concept</option>
+                    <option value="exam">Exam-Ready</option>
+                    <option value="numerical">Numerical</option>
+                    <option value="visual">Visual</option>
+                    <option value="deep">Deep</option>
+                    <option value="revision">Revision</option>
+                    <option value="socratic">Socratic</option>
+                    <option value="doubt">Doubt</option>
+                  </Select>
+
+                  <Select
+                    aria-label="Session language"
+                    title={`Switch language for this chat (default: ${settings?.learner_profile.preferred_language || "English"})`}
+                    value={activeSessionLang}
+                    onChange={(e) => {
+                      const lang = e.target.value;
+                      if (detail) updateAdaptiveMut.mutate({ session_language: lang || null });
+                      else setDraftSessionLang(lang);
+                    }}
+                    className="h-7 w-[118px] shrink-0"
+                  >
+                    <option value="">Default</option>
+                    <option value="English">English</option>
+                    <option value="Hinglish">Hinglish</option>
+                    <option value="Hindi">Hindi</option>
+                  </Select>
 
                   {/* Fast vs Reasoning animated segmented toggle */}
                   <div

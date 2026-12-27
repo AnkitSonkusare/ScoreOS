@@ -124,21 +124,18 @@ def test_smart_rolling_memory_compaction_and_no_skills_endpoint(tmp_path: Path) 
             captured_sys.append(kwargs["messages"][0]["content"])
             yield "Here is the summary."
 
-        with patch(
-            "app.services.chat_service.complete_chat_text",
-            new=AsyncMock(return_value="- Covered Green's Theorem converting line integrals to double integrals."),
-        ), patch("app.services.chat_service.stream_chat_completion", side_effect=fake_stream):
+        with patch("app.services.chat_service.stream_chat_completion", side_effect=fake_stream):
             sse = client.post(
                 f"/api/v1/chat/conversations/{conv_id}/messages/stream",
                 data={"content": "Explain Green's theorem simply"},
             )
         assert sse.status_code == 200
-        assert "conversation_memory" in captured_sys[0]
-        assert "Green's Theorem" in captured_sys[0]
+        assert "Earlier memory:" in captured_sys[0]
+        assert "Green theorem" in captured_sys[0]
 
         detail = client.get(f"/api/v1/chat/conversations/{conv_id}").json()
-        assert detail["summary_msg_count"] == 2
-        assert "Green's Theorem" in (detail["summary_text"] or "")
+        assert detail["summary_msg_count"] == 6
+        assert "Green theorem" in (detail["summary_text"] or "")
 
 
 def test_persisted_tagged_and_uploaded_file_refs_and_supporting_rag(tmp_path: Path) -> None:

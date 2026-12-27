@@ -82,10 +82,19 @@ def get_settings_response(db: Session) -> SettingsResponse:
             display_name=profile.display_name,
             preferred_language=profile.preferred_language,
             secondary_language=profile.secondary_language,
+            english_proficiency=getattr(profile, "english_proficiency", "comfortable") or "comfortable",
+            existing_knowledge_level=getattr(profile, "existing_knowledge_level", "mixed") or "mixed",
             explanation_complexity=profile.explanation_complexity,
             learning_pace=profile.learning_pace,
             teaching_style=profile.teaching_style,
             exam_orientation=profile.exam_orientation,
+            default_teaching_mode=getattr(profile, "default_teaching_mode", "auto") or "auto",
+            academic_goals=getattr(profile, "academic_goals", None),
+            subject_interests=getattr(profile, "subject_interests", None),
+            global_target_marks=getattr(profile, "global_target_marks", None),
+            adaptive_enabled=bool(getattr(profile, "adaptive_enabled", True)),
+            auto_exam_urgency=bool(getattr(profile, "auto_exam_urgency", True)),
+            llm_gap_extractor_enabled=bool(getattr(profile, "llm_gap_extractor_enabled", False)),
             updated_at=profile.updated_at,
         ),
     )
@@ -266,10 +275,22 @@ def wipe_all_data(
         DocumentPage,
         ProcessingJob,
     )
+    from app.models.adaptive import (
+        AdaptationSuggestion,
+        KnowledgeGap,
+        LearningSignal,
+        SubjectLearningProfile,
+        UsageEvent,
+    )
     from app.models.system import ActivityLog
 
     # Clear relational tables in safe dependency order
     for model in (
+        LearningSignal,
+        AdaptationSuggestion,
+        KnowledgeGap,
+        SubjectLearningProfile,
+        UsageEvent,
         MessageCitation,
         MessageAttachment,
         Message,

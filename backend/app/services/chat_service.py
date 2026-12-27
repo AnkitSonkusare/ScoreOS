@@ -19,7 +19,6 @@ from app.ai.providers.capabilities import (
 )
 from app.ai.providers.openai_compat import (
     AIProviderError,
-    complete_chat_text,
     list_models,
     normalize_base_url,
     stream_chat_completion,
@@ -46,7 +45,7 @@ from app.rag.embeddings.local_embedder import (
     is_fastembed_available,
     is_fastembed_model_cached,
 )
-from app.rag.retrievers.hybrid import hybrid_retrieve
+from app.rag.retrievers.hybrid import fetch_scoped_study_chunks, hybrid_retrieve
 from app.rag.vector_store import QdrantLocalAdapter
 from app.schemas.chat import (
     AttachmentOut,
@@ -737,6 +736,8 @@ def _serialize_conversation(db: Session, c: Conversation) -> ConversationOut:
         topic_id=c.topic_id,
         topic_title=ttitle,
         is_pinned=bool(c.is_pinned),
+        teaching_mode=getattr(c, "teaching_mode", "auto") or "auto",
+        session_language=getattr(c, "session_language", None),
         summary_text=c.summary_text,
         summary_msg_count=int(c.summary_msg_count or 0),
         message_count=msg_count,
@@ -761,6 +762,8 @@ def create_conversation(db: Session, payload: ConversationCreate) -> Conversatio
         subject_id=payload.subject_id,
         unit_id=payload.unit_id,
         topic_id=payload.topic_id,
+        teaching_mode=payload.teaching_mode or "auto",
+        session_language=payload.session_language,
     )
     db.add(conv)
     db.flush()
@@ -778,25 +781,64 @@ def create_conversation(db: Session, payload: ConversationCreate) -> Conversatio
 
 
 def get_conversation_detail(db: Session, conversation_id: str) -> ConversationDetailOut:
+    from app.models.adaptive import KnowledgeGap
+    from app.services.adaptive_service import _compute_exam_hint
+
     conv = db.query(Conversation).filter(Conversation.id == conversation_id).first()
     if not conv:
         raise NotFoundError("Conversation", conversation_id)
     base = _serialize_conversation(db, conv)
+    profile = get_learner_profile(db)
+    subj = db.query(Subject).filter(Subject.id == conv.subject_id).first() if conv.subject_id else None
+    exam_hint = _compute_exam_hint(subj, bool(getattr(profile, "auto_exam_urgency", True)))
+    gap_q = db.query(KnowledgeGap).filter(
+        KnowledgeGap.status.in_(["open", "improving"]),
+        KnowledgeGap.gap_type == "understanding",
+    )
+    if conv.subject_id:
+        gap_q = gap_q.filter(KnowledgeGap.subject_id == conv.subject_id)
     return ConversationDetailOut(
         **base.model_dump(),
         messages=[_serialize_message(m) for m in conv.messages],
+        exam_hint=exam_hint,
+        open_gaps_count=gap_q.count(),
     )
 
 
 def update_conversation(
     db: Session, conversation_id: str, payload: ConversationUpdate
 ) -> ConversationOut:
+    from app.services.adaptive_service import record_learning_signal
+
     conv = db.query(Conversation).filter(Conversation.id == conversation_id).first()
     if not conv:
         raise NotFoundError("Conversation", conversation_id)
-    for k, v in payload.model_dump(exclude_unset=True).items():
+    patch = payload.model_dump(exclude_unset=True)
+    prev_mode = getattr(conv, "teaching_mode", "auto")
+    prev_lang = getattr(conv, "session_language", None)
+    for k, v in patch.items():
         setattr(conv, k, v)
     db.commit()
+    if "teaching_mode" in patch and patch["teaching_mode"] and patch["teaching_mode"] != prev_mode:
+        record_learning_signal(
+            db,
+            signal_type="mode_switch",
+            subject_id=conv.subject_id,
+            topic_id=conv.topic_id,
+            conversation_id=conv.id,
+            value={"mode": patch["teaching_mode"]},
+            commit=True,
+        )
+    if "session_language" in patch and patch["session_language"] and patch["session_language"] != prev_lang:
+        record_learning_signal(
+            db,
+            signal_type="language_switch",
+            subject_id=conv.subject_id,
+            topic_id=conv.topic_id,
+            conversation_id=conv.id,
+            value={"language": patch["session_language"]},
+            commit=True,
+        )
     db.refresh(conv)
     return _serialize_conversation(db, conv)
 
@@ -817,7 +859,74 @@ _FOLLOWUP_TOKENS = {
     "it", "this", "that", "these", "those", "them", "more", "again", "same",
     "above", "next", "example", "examples", "harder", "simpler", "easier",
     "step", "steps", "why", "how", "explain", "elaborate", "continue",
+    "left", "remaining", "rest", "part", "retry", "dobara", "aage", "baki",
 }
+
+_RETRY_RE_TOKENS = {"try again", "retry", "try once more", "dobara", "again"}
+
+_INTENT_FTS_EXPANSIONS: dict[str, str] = {
+    "numerical": "example calculate find given solution wavelength energy velocity",
+    "formulas": "formula equation expression law principle",
+    "derivation": "derive expression proof theorem therefore hence",
+    "exam_important": "important definition principle experiment law",
+}
+
+
+def _classify_study_intent(user_text: str) -> str | None:
+    """Zero-cost academic intent classifier for scoped chats (never masks off-topic questions!)."""
+    low = (user_text or "").strip().lower()
+    clean = " ".join(w.strip(".,?!:;()[]\"'") for w in low.split() if w.strip())
+    if not clean:
+        return None
+    words = clean.split()
+
+    if any(k in clean for k in ("numerical", "numericals", "solve problem", "practice problem", "solved example", "calculation", "calculations")):
+        return "numerical"
+    if any(k in clean for k in ("formula", "formulas", "equation sheet", "all equations", "key equations")):
+        return "formulas"
+    if any(k in clean for k in ("derivation", "derivations", "all proofs", "derive the")):
+        return "derivation"
+    if any(k in clean for k in ("next", "continue", "remaining", "left teaching", "rest of", "aage badho", "baki")):
+        if len(words) <= 9:
+            return "continue_next"
+    if clean in ("start", "begin", "let's start", "lets start", "teach", "teach me", "shuru", "chalo", "overview", "summarize", "summary", "revise", "revision", "quick revision", "important", "important topics", "most important"):
+        return "start_overview"
+    if len(words) <= 6 and any(k in words for k in ("start", "begin", "summarize", "summary", "overview", "revision", "revise", "important")):
+        return "exam_important" if "important" in words else "start_overview"
+    return None
+
+
+def _extract_numbered_option(assistant_text: str, choice_num: int) -> str | None:
+    """Matches e.g. user replying '1' to an assistant list containing '1. Qubit & State Vectors'."""
+    import re
+
+    pattern = re.compile(rf"^\s*(?:[-*]\s*)?\*?\*?{choice_num}[.):]\*?\*?\s+(.+)$", re.MULTILINE)
+    m = pattern.search(assistant_text or "")
+    if m:
+        return m.group(1).strip().strip("*_")[:180]
+    return None
+
+
+def _last_cited_pages_by_doc(db: Session, conversation_id: str) -> dict[str, int]:
+    last_asst = (
+        db.query(Message)
+        .filter(
+            Message.conversation_id == conversation_id,
+            Message.role == "assistant",
+            Message.retrieval_count > 0,
+        )
+        .order_by(desc(Message.created_at))
+        .first()
+    )
+    if not last_asst:
+        return {}
+    by_doc: dict[str, int] = {}
+    for cit in last_asst.citations:
+        if cit.document_id and cit.page_number:
+            prev = by_doc.get(cit.document_id, 0)
+            if cit.page_number > prev:
+                by_doc[cit.document_id] = cit.page_number
+    return by_doc
 
 
 def _build_contextual_retrieval_query(
@@ -826,20 +935,56 @@ def _build_contextual_retrieval_query(
     conversation_id: str,
     exclude_message_id: str,
     user_text: str,
+    scope_label: str | None = None,
 ) -> str:
-    """Zero-cost local follow-up query enrichment (avoids an extra +6-14s LLM hop).
-
-    Standalone questions search directly. Only short/ambiguous follow-ups referencing
-    earlier turns (e.g. "give one more example of it") pull context from the previous
-    user prompt so hybrid search still retrieves the right notes in ~0ms.
-    """
+    """Zero-cost contextual query builder handling retries, choice numbers ('1'), and follow-ups."""
     cleaned = (user_text or "").strip()
     if not cleaned:
-        return cleaned
+        return scope_label or ""
+    low = cleaned.lower().strip(".,?! ")
+
+    # 1. User replying with a bare option number ("1", "2", "option 1") -> resolve from last assistant message!
+    import re
+
+    opt_m = re.match(r"^(?:option\s+|no\.?\s*)?([1-9])$", low)
+    if opt_m:
+        last_asst = (
+            db.query(Message.content)
+            .filter(Message.conversation_id == conversation_id, Message.role == "assistant")
+            .order_by(desc(Message.created_at))
+            .first()
+        )
+        if last_asst and last_asst[0]:
+            resolved = _extract_numbered_option(last_asst[0], int(opt_m.group(1)))
+            if resolved:
+                return f"{resolved} {scope_label or ''}".strip()
+
+    # 2. Retry turns ("try again", "retry") -> reuse last substantive user query!
+    if low in _RETRY_RE_TOKENS:
+        prior_users = (
+            db.query(Message.content)
+            .filter(
+                Message.conversation_id == conversation_id,
+                Message.role == "user",
+                Message.id != exclude_message_id,
+            )
+            .order_by(desc(Message.created_at))
+            .limit(5)
+            .all()
+        )
+        for (txt,) in prior_users:
+            if txt and txt.strip().lower().strip(".,?! ") not in _RETRY_RE_TOKENS:
+                return f"{txt.strip()[:220]} {scope_label or ''}".strip()
+
+    # 3. Short follow-ups ("next", "more examples of it", "remaining") -> pull previous prompt + scope label
     words = [w.strip(".,?!:;()[]\"'").lower() for w in cleaned.split() if w.strip()]
-    is_followup = (len(words) <= 6 and any(w in _FOLLOWUP_TOKENS for w in words)) or len(words) <= 3
+    is_followup = (len(words) <= 7 and any(w in _FOLLOWUP_TOKENS for w in words)) or len(words) <= 3
     if not is_followup:
         return cleaned
+
+    parts = [cleaned]
+    if scope_label and scope_label.lower() not in low:
+        parts.append(scope_label)
 
     prev_user = (
         db.query(Message.content)
@@ -851,12 +996,11 @@ def _build_contextual_retrieval_query(
         .order_by(desc(Message.created_at))
         .first()
     )
-    if not prev_user or not prev_user[0]:
-        return cleaned
-    prev_snippet = prev_user[0].strip().splitlines()[0][:180]
-    if not prev_snippet or prev_snippet.lower() in cleaned.lower():
-        return cleaned
-    return f"{prev_snippet} {cleaned}"
+    if prev_user and prev_user[0]:
+        prev_snippet = prev_user[0].strip().splitlines()[0][:160]
+        if prev_snippet and prev_snippet.lower() not in low and prev_snippet.lower().strip(".,?! ") not in _RETRY_RE_TOKENS:
+            parts.insert(0, prev_snippet)
+    return " ".join(parts).strip()
 
 
 def _detect_syllabus_gap(
@@ -923,7 +1067,20 @@ def _detect_syllabus_gap(
     }
 
 
-_VERBATIM_WINDOW = 8
+_VERBATIM_WINDOW = 4
+_MAX_VERBATIM_HISTORY_CHARS = 5200  # ~1,300 tokens max for recent turns
+
+
+def _trim_history_message(role: str, content: str, max_chars: int) -> str:
+    text = (content or "").strip()
+    if len(text) <= max_chars:
+        return text
+    if role == "user":
+        return text[:max_chars] + "…"
+    # Keep head (core definition/intro) and tail (equations/summary/conclusions)
+    head = int(max_chars * 0.65)
+    tail = max_chars - head - 6
+    return text[:head].rstrip() + "\n…\n" + text[-tail:].lstrip()
 
 
 def _extractive_memory_summary(previous_summary: str | None, aged_messages: list[Message]) -> str:
@@ -935,12 +1092,12 @@ def _extractive_memory_summary(previous_summary: str | None, aged_messages: list
             if line.strip()
         )
     for m in aged_messages:
-        speaker = "Student" if m.role == "user" else "ScoreOS"
-        first_line = " ".join((m.content or "").strip().split())[:150]
+        speaker = "U" if m.role == "user" else "A"
+        first_line = " ".join((m.content or "").strip().split())[:130]
         if first_line:
-            bullets.append(f"- {speaker}: {first_line}{'…' if len((m.content or '').strip()) > 150 else ''}")
-    # Keep summary bounded (~14 concise bullets max)
-    return "\n".join(bullets[-14:])
+            bullets.append(f"- {speaker}: {first_line}{'…' if len((m.content or '').strip()) > 130 else ''}")
+    # Keep summary tightly bounded (max 10 concise bullets, ~180 tokens)
+    return "\n".join(bullets[-10:])
 
 
 async def _maybe_compact_conversation_memory(
@@ -966,38 +1123,9 @@ async def _maybe_compact_conversation_memory(
     if not newly_aged:
         return conv.summary_text, recent
 
-    summary: str | None = None
-    if provider is not None and model:
-        transcript = "\n".join(
-            f"{'Student' if m.role == 'user' else 'Assistant'}: {(m.content or '').strip()[:500]}"
-            for m in newly_aged[-12:]
-        )
-        prompt = (
-            "Update the running study-session memory concisely (max 8 short bullets). "
-            "Preserve key topics, definitions, equations/formulas, student doubts/mistakes, and files discussed. "
-            "Output bullets only.\n\n"
-            + (f"Existing memory:\n{conv.summary_text}\n\n" if conv.summary_text else "")
-            + f"Newer turns to fold in:\n{transcript}"
-        )
-        try:
-            api_key = secret_store.decrypt(provider.encrypted_api_key)
-            summary = await complete_chat_text(
-                base_url=provider.base_url,
-                api_key=api_key,
-                provider_type=provider.provider_type,
-                model=model,
-                messages=[{"role": "user", "content": prompt}],
-                temperature=0.1,
-                max_tokens=320,
-                timeout_seconds=15,
-            )
-        except Exception as exc:
-            logger.debug("LLM memory compaction skipped (%s); using local extractive summary.", exc)
-
-    if not summary:
-        summary = _extractive_memory_summary(conv.summary_text, newly_aged)
-
-    conv.summary_text = summary.strip()[:2400]
+    # Keep the last 4 turns verbatim; compact older messages locally at zero LLM token cost!
+    summary = _extractive_memory_summary(conv.summary_text, newly_aged)
+    conv.summary_text = summary.strip()[:1400]
     conv.summary_msg_count = len(older)
     db.commit()
     return conv.summary_text, recent
@@ -1254,14 +1382,35 @@ async def stream_conversation_turn(
     )
 
     t_retrieval_start = time.monotonic()
+    active_scope_label = topic_title or unit_title or subject_name
     retrieval_query = _build_contextual_retrieval_query(
         db,
         conversation_id=conv.id,
         exclude_message_id=user_msg.id,
         user_text=user_text,
+        scope_label=active_scope_label,
+    )
+    study_intent = _classify_study_intent(retrieval_query) or _classify_study_intent(user_text)
+    fts_extra = _INTENT_FTS_EXPANSIONS.get(study_intent or "")
+    boost_terms = (
+        [t for t in (topic_title or "").split() if len(t) >= 3][:8]
+        if topic_title
+        else None
     )
     cache_dir = settings.indexes_dir / "models" / "fastembed"
     used_supporting_materials = False
+
+    # Check whether the narrow scope actually has tagged chunks before wasting a round-trip
+    has_topic_chunks = bool(
+        scope_topic_id
+        and db.query(DocumentChunk.id).filter(DocumentChunk.topic_id == scope_topic_id).first()
+    )
+    has_unit_chunks = bool(
+        scope_unit_id
+        and db.query(DocumentChunk.id).filter(DocumentChunk.unit_id == scope_unit_id).first()
+    )
+    eff_topic_filter = scope_topic_id if has_topic_chunks else None
+    eff_unit_filter = scope_unit_id if (has_unit_chunks or has_topic_chunks) else None
 
     if target_doc_ids:
         # Stage 1 (Primary): search specifically inside the uploaded / @-mentioned documents first
@@ -1275,6 +1424,8 @@ async def stream_conversation_turn(
             document_ids=target_doc_ids,
             fastembed_cache_dir=cache_dir,
             min_relevance_score=settings.rag_min_relevance_score,
+            boost_terms=boost_terms,
+            fts_extra_query=fts_extra,
         )
         # If query is broad (e.g. "summarize this file") and lexical/vector match returned 0 chunks,
         # pull the first few ordered chunks directly from those targeted documents so the AI reads them!
@@ -1330,11 +1481,13 @@ async def stream_conversation_turn(
                 mode="hybrid",
                 top_k=max(3, settings.rag_top_k - len(chunks)),
                 subject_id=scope_subject_id,
-                unit_id=scope_unit_id,
-                topic_id=scope_topic_id,
+                unit_id=eff_unit_filter,
+                topic_id=eff_topic_filter,
                 exclude_document_ids=target_doc_ids,
                 fastembed_cache_dir=cache_dir,
                 min_relevance_score=settings.rag_min_relevance_score,
+                boost_terms=boost_terms,
+                fts_extra_query=fts_extra,
             )
             if sup_chunks and not sup_info.low_confidence:
                 used_supporting_materials = True
@@ -1351,37 +1504,68 @@ async def stream_conversation_turn(
             mode="hybrid",
             top_k=settings.rag_top_k,
             subject_id=scope_subject_id,
-            unit_id=scope_unit_id,
-            topic_id=scope_topic_id,
+            unit_id=eff_unit_filter,
+            topic_id=eff_topic_filter,
             fastembed_cache_dir=cache_dir,
             min_relevance_score=settings.rag_min_relevance_score,
+            boost_terms=boost_terms,
+            fts_extra_query=fts_extra,
         )
-        # Softly widen from topic → unit → subject so students still get relevant notes
-        if (not chunks or retrieval_info.low_confidence) and scope_topic_id and scope_unit_id:
+        # Softly widen from unit → subject so students still get relevant notes across unit boundaries
+        if (not chunks or retrieval_info.low_confidence) and eff_unit_filter and scope_subject_id:
             chunks, retrieval_info = await hybrid_retrieve(
                 db,
                 vector_store=vector_store,
                 secret_store=secret_store,
                 query=retrieval_query,
                 mode="hybrid",
+                top_k=settings.rag_top_k,
+                subject_id=scope_subject_id,
+                fastembed_cache_dir=cache_dir,
+                min_relevance_score=settings.rag_min_relevance_score,
+                boost_terms=boost_terms,
+                fts_extra_query=fts_extra,
+            )
+
+        # Smart scoped selector for real study-intent queries ("Start", "Give most important numerical",
+        # "Next", "Formulas", "Revision") so chats grounded in real notes never return 0 excerpts!
+        if (
+            (not chunks or retrieval_info.low_confidence or study_intent in ("continue_next", "numerical", "formulas"))
+            and study_intent is not None
+            and (scope_subject_id or scope_unit_id or db.query(DocumentChunk.id).first())
+        ):
+            after_map = (
+                _last_cited_pages_by_doc(db, conv.id)
+                if study_intent == "continue_next"
+                else None
+            )
+            scoped_chunks = fetch_scoped_study_chunks(
+                db,
+                intent=study_intent,
                 top_k=settings.rag_top_k,
                 subject_id=scope_subject_id,
                 unit_id=scope_unit_id,
-                fastembed_cache_dir=cache_dir,
-                min_relevance_score=settings.rag_min_relevance_score,
+                topic_id=scope_topic_id,
+                topic_title=topic_title,
+                after_pages_by_doc=after_map,
             )
-        if (not chunks or retrieval_info.low_confidence) and (scope_topic_id or scope_unit_id) and scope_subject_id:
-            chunks, retrieval_info = await hybrid_retrieve(
-                db,
-                vector_store=vector_store,
-                secret_store=secret_store,
-                query=retrieval_query,
-                mode="hybrid",
-                top_k=settings.rag_top_k,
-                subject_id=scope_subject_id,
-                fastembed_cache_dir=cache_dir,
-                min_relevance_score=settings.rag_min_relevance_score,
-            )
+            if scoped_chunks and (not chunks or retrieval_info.low_confidence or study_intent == "continue_next" or len(chunks) < 3):
+                from app.schemas.rag import RetrievalInfo
+
+                if study_intent in ("continue_next", "start_overview") or not chunks or retrieval_info.low_confidence:
+                    chunks = scoped_chunks
+                else:
+                    seen_ids = {c.chunk_id for c in chunks}
+                    chunks = (chunks + [c for c in scoped_chunks if c.chunk_id not in seen_ids])[: settings.rag_top_k]
+                retrieval_info = RetrievalInfo(
+                    mode_used="hybrid" if retrieval_info.semantic_available else "fts5_only",
+                    semantic_available=retrieval_info.semantic_available,
+                    semantic_reason=retrieval_info.semantic_reason,
+                    total_candidates=max(retrieval_info.total_candidates, len(chunks)),
+                    returned_count=len(chunks),
+                    best_vector_score=retrieval_info.best_vector_score,
+                    low_confidence=False,
+                )
 
     assembled = assemble_context(
         chunks,
@@ -1406,6 +1590,36 @@ async def stream_conversation_turn(
             user_text=user_text,
         )
         if gap is not None:
+            # Record missing-notes gap distinctly from student-understanding gaps!
+            try:
+                from app.services.adaptive_service import (
+                    record_learning_signal,
+                    upsert_knowledge_gap,
+                )
+
+                upsert_knowledge_gap(
+                    db,
+                    concept=str(gap["topic_title"] or user_text[:80]),
+                    subject_id=conv.subject_id,
+                    unit_id=gap.get("unit_id"),
+                    topic_id=gap.get("topic_id"),
+                    gap_type="notes_missing",
+                    source="syllabus_gap",
+                    severity="medium",
+                    description="In syllabus, no matching uploaded notes found yet.",
+                    commit=False,
+                )
+                record_learning_signal(
+                    db,
+                    signal_type="syllabus_gap_hit",
+                    subject_id=conv.subject_id,
+                    topic_id=gap.get("topic_id"),
+                    conversation_id=conv.id,
+                    commit=False,
+                )
+            except Exception as exc:
+                logger.debug("Syllabus gap tracking skipped: %s", exc)
+
             gap_msg = Message(
                 conversation_id=conv.id,
                 role="assistant",
@@ -1604,9 +1818,63 @@ async def stream_conversation_turn(
 
     profile = get_learner_profile(db)
 
+    from app.services.adaptive_service import (
+        build_adaptive_context_block,
+        detect_implicit_chat_signals,
+        evaluate_adaptation_suggestions,
+        record_learning_signal,
+        run_background_gap_extraction,
+    )
+    from app.services.usage_stats_service import estimate_tokens, record_usage_event
+
+    # Continuous zero-cost signal tracking on the student's prompt / regenerate click
+    if is_regenerate:
+        try:
+            record_learning_signal(
+                db,
+                signal_type="regenerate",
+                subject_id=conv.subject_id,
+                topic_id=conv.topic_id,
+                conversation_id=conv.id,
+                message_id=user_msg.id,
+                commit=False,
+            )
+            db.commit()
+        except Exception:
+            pass
+    else:
+        for sig in detect_implicit_chat_signals(user_text):
+            try:
+                record_learning_signal(
+                    db,
+                    signal_type=sig,
+                    subject_id=conv.subject_id,
+                    topic_id=conv.topic_id,
+                    conversation_id=conv.id,
+                    message_id=user_msg.id,
+                    concept=topic_title or None,
+                    value={"snippet": user_text[:80]},
+                    commit=False,
+                )
+            except Exception:
+                pass
+        try:
+            db.commit()
+            evaluate_adaptation_suggestions(db, subject_id=conv.subject_id)
+        except Exception:
+            pass
+
+    adaptive_block, _adaptive_meta = build_adaptive_context_block(
+        db,
+        subject_id=conv.subject_id,
+        topic_id=conv.topic_id,
+        conversation=conv,
+    )
+
     system_prompt = build_system_prompt(
         base_prompt=general.base_system_prompt,
         profile=profile,
+        adaptive_block=adaptive_block,
         subject_name=subject_name,
         unit_title=unit_title,
         topic_title=topic_title,
@@ -1619,8 +1887,14 @@ async def stream_conversation_turn(
     )
 
     llm_messages: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}]
+    total_hist_chars = sum(len(h.content or "") for h in history)
+    per_msg_cap = (
+        max(500, _MAX_VERBATIM_HISTORY_CHARS // max(1, len(history)))
+        if total_hist_chars > _MAX_VERBATIM_HISTORY_CHARS
+        else 100_000
+    )
     for h in history:
-        llm_messages.append({"role": h.role, "content": h.content})
+        llm_messages.append({"role": h.role, "content": _trim_history_message(h.role, h.content, per_msg_cap)})
 
     # Compose current user prompt with delimited untrusted retrieved context & attachments
     user_parts_text: list[str] = []
@@ -1683,9 +1957,13 @@ async def stream_conversation_turn(
 
     last_error: str | None = None
     succeeded = False
+    stream_usage: dict[str, Any] = {}
+    used_prov: AIProviderConfig = gen_provider
+    used_model: str = gen_model
     for attempt_idx, (cur_prov, cur_model) in enumerate(stream_attempts):
         cur_key = secret_store.decrypt(cur_prov.encrypted_api_key)
         emitted_this_attempt = False
+        stream_usage.clear()
         try:
             async for delta in stream_chat_completion(
                 base_url=cur_prov.base_url,
@@ -1697,6 +1975,7 @@ async def stream_conversation_turn(
                 max_tokens=cur_prov.max_tokens if cur_prov.max_tokens and cur_prov.max_tokens > 0 else None,
                 timeout_seconds=max(cur_prov.timeout_seconds, 180),
                 reasoning_effort=safe_reasoning_effort,
+                usage_out=stream_usage,
             ):
                 if not emitted_this_attempt and attempt_idx > 0:
                     assistant_msg.model_used = cur_model
@@ -1706,6 +1985,8 @@ async def stream_conversation_turn(
                 accumulated.append(delta)
                 yield _sse_event("delta", {"content": delta})
             succeeded = True
+            used_prov = cur_prov
+            used_model = cur_model
             assistant_msg.model_used = cur_model
             assistant_msg.provider_name = cur_prov.name
             break
@@ -1738,9 +2019,54 @@ async def stream_conversation_turn(
         yield _sse_event("done", {"assistant_message": _serialize_message(assistant_msg).model_dump(mode="json")})
         return
 
-    assistant_msg.content = "".join(accumulated).strip()
-    assistant_msg.duration_ms = int((time.monotonic() - t_turn_start) * 1000)
+    final_content = "".join(accumulated).strip()
+    total_dur_ms = int((time.monotonic() - t_turn_start) * 1000)
+    assistant_msg.content = final_content
+    assistant_msg.duration_ms = total_dur_ms
     conv.updated_at = datetime.now(timezone.utc)
+
+    # Record honest token telemetry (exact when returned by provider, clearly flagged if estimated)
+    try:
+        est_inp_text = system_prompt + "\n" + "\n".join(str(m.get("content", "")) for m in history) + "\n" + combined_prompt
+        has_exact = bool(stream_usage.get("prompt_tokens") or stream_usage.get("completion_tokens"))
+        inp_tok = int(stream_usage.get("prompt_tokens") or estimate_tokens(est_inp_text))
+        out_tok = int(stream_usage.get("completion_tokens") or estimate_tokens(final_content))
+        tot_tok = int(stream_usage.get("total_tokens") or (inp_tok + out_tok))
+        record_usage_event(
+            db,
+            purpose="chat",
+            provider_name=used_prov.name,
+            model=used_model,
+            is_local=bool(used_prov.is_local),
+            subject_id=conv.subject_id,
+            conversation_id=conv.id,
+            input_tokens=inp_tok,
+            output_tokens=out_tok,
+            total_tokens=tot_tok,
+            tokens_estimated=not has_exact,
+            duration_ms=total_dur_ms,
+            commit=False,
+        )
+    except Exception as exc:
+        logger.debug("Chat usage recording skipped: %s", exc)
+
     db.commit()
     db.refresh(assistant_msg)
     yield _sse_event("done", {"assistant_message": _serialize_message(assistant_msg).model_dump(mode="json")})
+
+    # Optional zero-latency background LLM gap extraction (only when toggled ON in Settings)
+    if getattr(profile, "llm_gap_extractor_enabled", False) and not is_regenerate:
+        import asyncio
+
+        asyncio.create_task(
+            run_background_gap_extraction(
+                user_text=user_text,
+                assistant_text=final_content,
+                subject_id=conv.subject_id,
+                topic_id=conv.topic_id,
+                conversation_id=conv.id,
+                provider_id=used_prov.id,
+                model=used_model,
+                secret_store=secret_store,
+            )
+        )

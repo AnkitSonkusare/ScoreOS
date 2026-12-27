@@ -50,7 +50,7 @@ export function ModulesPage() {
             Modules
           </h2>
           <p className="mt-1 text-[13px] text-[var(--text-secondary)] max-w-2xl">
-            Extensible architecture separating Core Phase 0–1 systems from upcoming optional capabilities.
+            Extensible architecture separating Core Phase 0–2 systems from upcoming optional capabilities.
           </p>
         </div>
       </div>

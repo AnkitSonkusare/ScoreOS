@@ -17,10 +17,19 @@ class LearnerProfileOut(BaseModel):
     display_name: str
     preferred_language: str
     secondary_language: str | None = None
+    english_proficiency: str = "comfortable"
+    existing_knowledge_level: str = "mixed"
     explanation_complexity: str
     learning_pace: str
     teaching_style: str
     exam_orientation: str
+    default_teaching_mode: str = "auto"
+    academic_goals: str | None = None
+    subject_interests: str | None = None
+    global_target_marks: float | None = None
+    adaptive_enabled: bool = True
+    auto_exam_urgency: bool = True
+    llm_gap_extractor_enabled: bool = False
     updated_at: datetime | None = None
 
 
@@ -28,10 +37,21 @@ class LearnerProfileUpdate(BaseModel):
     display_name: str | None = Field(None, min_length=1, max_length=120)
     preferred_language: str | None = Field(None, min_length=1, max_length=60)
     secondary_language: str | None = Field(None, max_length=60)
+    english_proficiency: Literal["basic", "comfortable", "fluent"] | None = None
+    existing_knowledge_level: Literal["new_to_subject", "mixed", "strong"] | None = None
     explanation_complexity: Literal["beginner", "intermediate", "advanced", "exam_focused"] | None = None
     learning_pace: Literal["slow", "balanced", "fast"] | None = None
     teaching_style: Literal["concise", "detailed", "step_by_step", "socratic", "examples_first"] | None = None
     exam_orientation: Literal["conceptual", "balanced", "marks_focused"] | None = None
+    default_teaching_mode: Literal[
+        "auto", "concept", "exam", "deep", "revision", "numerical", "doubt", "visual", "socratic"
+    ] | None = None
+    academic_goals: str | None = Field(None, max_length=800)
+    subject_interests: str | None = Field(None, max_length=500)
+    global_target_marks: float | None = Field(None, ge=0, le=100)
+    adaptive_enabled: bool | None = None
+    auto_exam_urgency: bool | None = None
+    llm_gap_extractor_enabled: bool | None = None
 
 
 class GeneralSettings(BaseModel):
@@ -39,10 +59,7 @@ class GeneralSettings(BaseModel):
     compact_mode: bool = False
     base_system_prompt: str = (
         "You are ScoreOS, a rigorous, encouraging academic study assistant. "
-        "Ground your explanations strictly in the student's uploaded academic materials whenever available. "
-        "Cite sources inline using bracketed numbers like [1] or [2]. "
-        "If the retrieved excerpts do not contain enough evidence to answer accurately, clearly state what is missing "
-        "before offering any general foundational guidance, and never fabricate textbook citations or quotes."
+        "Ground answers in retrieved notes when available, cite with `[1]`/`[2]` only, and never fabricate sources."
     )
     onboarding_completed: bool = False
 
