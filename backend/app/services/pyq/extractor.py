@@ -266,13 +266,22 @@ def get_review_queue(
     if paper_id:
         q = q.filter(PyqQuestion.paper_id == paper_id)
     if status_filter == "issues_only":
+        def _safe_warnings(raw: str | None) -> list[str]:
+            if not raw:
+                return []
+            try:
+                parsed = json.loads(raw)
+                return parsed if isinstance(parsed, list) else []
+            except (ValueError, TypeError):
+                return []
+
         rows = [
             r
             for r in q.order_by(PyqQuestion.paper_id, PyqQuestion.page_number, PyqQuestion.sort_order).all()
             if r.review_status == "flagged"
             or any(
                 w in ("missing_marks", "unbalanced_math", "very_short_text", "possible_orphan_subpart")
-                for w in (json.loads(r.field_warnings_json or "[]") if r.field_warnings_json else [])
+                for w in _safe_warnings(r.field_warnings_json)
             )
         ]
     else:

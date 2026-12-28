@@ -32,7 +32,7 @@ from app.core.secrets import SecretStore
 from app.database.fts import extract_query_terms
 from app.document_processing.chunking.sanitizer import sanitize_page_text
 from app.document_processing.parsers.factory import parse_document
-from app.document_processing.validators import IMAGE_EXTENSIONS, validate_upload
+from app.document_processing.validators import IMAGE_EXTENSIONS, read_upload_limited, validate_upload
 from app.document_processing.vision_client import transcribe_page_with_vision
 from app.models.academic import Subject, SyllabusTopic, SyllabusUnit
 from app.models.document import Document, DocumentPage
@@ -913,7 +913,7 @@ async def preview_pyq_import(
 
     # 2. Fresh upload / pasted screenshot image
     elif upload is not None:
-        content = await upload.read()
+        content = await read_upload_limited(upload, settings.max_upload_bytes)
         if not content:
             raise ScoreOSError("Uploaded file is empty.", code="empty_file")
         safe_name, ext, mime_type, sha = validate_upload(

@@ -15,6 +15,7 @@ from app.core.config import Settings, get_settings
 from app.core.exceptions import register_exception_handlers
 from app.core.logging_config import configure_logging
 from app.core.secrets import SecretStore
+from app.core.security import LocalOriginGuard
 from app.database.base import Base
 from app.database.fts import ensure_fts_table
 from app.database.session import (
@@ -145,8 +146,13 @@ def create_app(
         CORSMiddleware,
         allow_origins=settings.cors_origin_list,
         allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+        allow_headers=["Content-Type", "Authorization", "Accept"],
+    )
+    app.add_middleware(
+        LocalOriginGuard,
+        allowed_hosts=settings.allowed_host_list,
+        allowed_origins=settings.cors_origin_list,
     )
     register_exception_handlers(app)
     app.include_router(api_router, prefix="/api/v1")

@@ -28,6 +28,7 @@ class Settings(BaseSettings):
     data_dir: Path = REPO_ROOT / "data"
     max_upload_mb: int = 100
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173,http://localhost:8000,http://127.0.0.1:8000"
+    allowed_hosts: str = "127.0.0.1,localhost,::1"
 
     auto_seed_local_embeddings: bool = False  # Keep off by default for low-end PCs; users can download Local Offline Embeddings in Settings
     allow_local_embedding_fallback: bool = True  # Fallback to already-cached local FastEmbed if remote embeddings are unset/failing
@@ -48,6 +49,10 @@ class Settings(BaseSettings):
     @property
     def cors_origin_list(self) -> list[str]:
         return [item.strip() for item in self.cors_origins.split(",") if item.strip()]
+
+    @property
+    def allowed_host_list(self) -> list[str]:
+        return [item.strip() for item in self.allowed_hosts.split(",") if item.strip()]
 
     @property
     def uploads_dir(self) -> Path:

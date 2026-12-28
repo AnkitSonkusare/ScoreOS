@@ -69,6 +69,9 @@ def parse_docx(
     from docx.oxml.text.paragraph import CT_P
     from docx.table import Table
     from docx.text.paragraph import Paragraph
+    from app.document_processing.validators import check_zip_bomb
+
+    check_zip_bomb(file_path)
 
     lo_res = _try_libreoffice_vision(
         file_path,
@@ -263,6 +266,9 @@ def parse_pptx(
 ) -> ParsedDocument:
     from pptx import Presentation
     from pptx.enum.shapes import MSO_SHAPE_TYPE
+    from app.document_processing.validators import check_zip_bomb
+
+    check_zip_bomb(file_path)
 
     lo_res = _try_libreoffice_vision(
         file_path,

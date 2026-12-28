@@ -106,6 +106,30 @@ def list_providers(db: Session) -> list[ProviderOut]:
     return [serialize_provider(p) for p in rows]
 
 
+def _validate_outbound_base_url(base_url: str, provider_type: str) -> str:
+    """Allows local loopback (Ollama/LM Studio) while blocking non-HTTP(S) schemes and cloud metadata IPs."""
+    if provider_type == "local_fastembed":
+        return "local://fastembed"
+    from urllib.parse import urlsplit
+
+    cleaned = normalize_base_url(base_url)
+    parsed = urlsplit(cleaned)
+    host = (parsed.hostname or "").lower()
+    if parsed.scheme.lower() not in ("http", "https") or not host:
+        raise ScoreOSError(
+            "Provider base URL must start with http:// or https:// and include a valid host.",
+            code="invalid_base_url",
+            status_code=400,
+        )
+    if host in ("169.254.169.254", "metadata.google.internal"):
+        raise ScoreOSError(
+            "Cloud metadata addresses are blocked for provider base URLs.",
+            code="blocked_base_url",
+            status_code=400,
+        )
+    return cleaned
+
+
 def create_provider(db: Session, payload: ProviderCreate, secret_store: SecretStore) -> ProviderOut:
     if payload.is_default_chat:
         db.query(AIProviderConfig).update({AIProviderConfig.is_default_chat: False})
@@ -124,11 +148,7 @@ def create_provider(db: Session, payload: ProviderCreate, secret_store: SecretSt
     encrypted = secret_store.encrypt(payload.api_key)
     hint = mask_api_key(payload.api_key) if payload.api_key else None
     is_local = payload.is_local or payload.provider_type in ("ollama", "lm_studio", "local_fastembed")
-    base_url = (
-        "local://fastembed"
-        if payload.provider_type == "local_fastembed"
-        else normalize_base_url(payload.base_url)
-    )
+    base_url = _validate_outbound_base_url(payload.base_url, payload.provider_type)
     emb_model = (
         payload.embedding_model or DEFAULT_LOCAL_EMBEDDING_MODEL
         if payload.provider_type == "local_fastembed"
@@ -183,9 +203,16 @@ def update_provider(
         row.encrypted_api_key = secret_store.encrypt(new_key)
         row.api_key_hint = mask_api_key(new_key)
 
+    # A stored key must never follow the provider to a different server.
+    if data.get("base_url") and not (new_key and new_key.strip()):
+        next_url = _validate_outbound_base_url(data["base_url"], row.provider_type)
+        if next_url != normalize_base_url(row.base_url):
+            row.encrypted_api_key = None
+            row.api_key_hint = None
+
     for k, v in data.items():
         if k == "base_url" and v:
-            v = "local://fastembed" if row.provider_type == "local_fastembed" else normalize_base_url(v)
+            v = _validate_outbound_base_url(v, row.provider_type)
         setattr(row, k, v)
     invalidate_image_capability_cache(row.base_url)
     db.commit()
@@ -671,13 +698,20 @@ async def fetch_provider_models_preview(
         return ProviderModelsResult(models=[DEFAULT_LOCAL_EMBEDDING_MODEL])
 
     api_key = payload.api_key.strip() if payload.api_key and payload.api_key.strip() else None
-    if not api_key and existing:
+    typed_url = (payload.base_url or "").strip()
+    same_server = existing is not None and (
+        not typed_url or normalize_base_url(typed_url) == normalize_base_url(existing.base_url)
+    )
+    if not api_key and same_server:
         api_key = secret_store.decrypt(existing.encrypted_api_key)
 
-    raw_url = (payload.base_url or "").strip() or (existing.base_url if existing else "")
+    raw_url = typed_url or (existing.base_url if existing else "")
     if not raw_url:
         return ProviderModelsResult(models=[], error="Base URL is required to fetch models.")
-    clean_url = normalize_base_url(raw_url)
+    try:
+        clean_url = _validate_outbound_base_url(raw_url, provider_type)
+    except ScoreOSError as exc:
+        return ProviderModelsResult(models=[], error=exc.message)
     try:
         models = await list_models(
             base_url=clean_url,

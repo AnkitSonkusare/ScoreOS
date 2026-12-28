@@ -478,12 +478,23 @@ export function SettingsPage() {
       return api.patch(`/providers/${editingProvider.id}`, payload);
     },
     onSuccess: () => {
+      const changedUrlWithoutKey =
+        !!editingProvider &&
+        editingProvider.has_api_key &&
+        !pForm.api_key.trim() &&
+        pForm.base_url.trim().replace(/\/+$/, "") !== editingProvider.base_url.trim().replace(/\/+$/, "");
       queryClient.invalidateQueries({ queryKey: ["providers"] });
       queryClient.invalidateQueries({ queryKey: ["provider-routing"] });
       queryClient.invalidateQueries({ queryKey: ["dashboard"] });
       setProviderModalOpen(false);
       setEditingProvider(null);
-      pushToast({ title: editingProvider ? "Provider updated" : "Provider added", variant: "success" });
+      pushToast({
+        title: editingProvider ? "Provider updated" : "Provider added",
+        description: changedUrlWithoutKey
+          ? "Saved API key was cleared because the server URL changed. Re-enter it to reconnect."
+          : undefined,
+        variant: changedUrlWithoutKey ? "info" : "success",
+      });
     },
     onError: (err: Error) => {
       pushToast({ title: "Could not save provider", description: err.message, variant: "error" });

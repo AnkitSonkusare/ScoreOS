@@ -36,7 +36,7 @@ from app.document_processing.indexing.indexer import (
     sync_document_metadata_to_index,
 )
 from app.document_processing.parsers.factory import parse_document
-from app.document_processing.validators import IMAGE_EXTENSIONS, validate_upload
+from app.document_processing.validators import IMAGE_EXTENSIONS, read_upload_limited, validate_upload
 from app.document_processing.vision_client import transcribe_page_with_vision
 from app.models.academic import Semester, Subject, SyllabusTopic, SyllabusUnit
 from app.models.chat import AIProviderConfig
@@ -372,7 +372,7 @@ async def _ingest_and_extract_syllabus_file(
     secret_store: SecretStore,
 ) -> tuple[Document, str, list[str]]:
     raw_name = upload.filename or "syllabus"
-    content = await upload.read()
+    content = await read_upload_limited(upload, settings.max_upload_bytes)
     safe_name, ext, mime_type, digest = validate_upload(
         raw_name,
         content,

@@ -14,7 +14,7 @@ from app.document_processing.indexing.indexer import (
     cleanup_document_files,
     sync_document_metadata_to_index,
 )
-from app.document_processing.validators import validate_upload
+from app.document_processing.validators import read_upload_limited, validate_upload
 from app.document_processing.worker import ProcessingWorker
 from app.models.academic import Subject
 from app.models.document import (
@@ -175,7 +175,7 @@ async def upload_documents(
     for upload in files:
         raw_name = upload.filename or "document"
         try:
-            content = await upload.read()
+            content = await read_upload_limited(upload, settings.max_upload_bytes)
             safe_name, ext, mime_type, digest = validate_upload(
                 raw_name,
                 content,

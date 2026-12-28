@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from fastapi import HTTPException, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+
+logger = logging.getLogger(__name__)
 
 
 class ScoreOSError(Exception):
@@ -57,7 +60,21 @@ def register_exception_handlers(app: Any) -> None:
                 "error": {
                     "code": "validation_error",
                     "message": "Invalid request parameters",
-                    "details": exc.errors(),
+                    "details": [{k: e[k] for k in ("type", "loc", "msg") if k in e} for e in exc.errors()],
+                }
+            },
+        )
+
+    @app.exception_handler(Exception)
+    async def _unhandled_handler(_request: Request, exc: Exception) -> JSONResponse:
+        logger.exception("Unhandled server exception: %s", exc)
+        return JSONResponse(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            content={
+                "error": {
+                    "code": "internal_error",
+                    "message": "An unexpected internal error occurred.",
+                    "details": None,
                 }
             },
         )

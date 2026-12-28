@@ -28,7 +28,9 @@ RUN pip install --no-cache-dir --upgrade pip \
 COPY backend/ ./backend/
 COPY --from=frontend-builder /app/frontend/dist ./frontend/dist
 
-RUN mkdir -p /app/data
+RUN groupadd --system scoreos && useradd --system --gid scoreos --create-home scoreos \
+    && mkdir -p /app/data && chown -R scoreos:scoreos /app
+USER scoreos
 VOLUME ["/app/data"]
 EXPOSE 8000
 

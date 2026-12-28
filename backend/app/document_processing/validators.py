@@ -1,8 +1,8 @@
 from __future__ import annotations
 
 import hashlib
-import mimetypes
 import re
+import zipfile
 from pathlib import Path
 
 from app.core.exceptions import ScoreOSError
@@ -87,14 +87,60 @@ def validate_upload(
             code="invalid_file_signature",
             status_code=400,
         )
+    if ext == "webp" and (len(content) < 12 or content[8:12] != b"WEBP"):
+        raise ScoreOSError(
+            "File contents do not match the '.webp' format.",
+            code="invalid_file_signature",
+            status_code=400,
+        )
 
-    mime_type = (
-        declared_mime
-        if declared_mime and declared_mime != "application/octet-stream"
-        else mimetypes.guess_type(safe_name)[0] or ALLOWED_EXTENSIONS[ext]
-    )
+    mime_type = ALLOWED_EXTENSIONS[ext]
     digest = hashlib.sha256(content).hexdigest()
     return safe_name, ext, mime_type, digest
+
+
+def safe_media_type(path: Path) -> str:
+    """Content-Type strictly from our allow-list, never from the uploader."""
+    return ALLOWED_EXTENSIONS.get(extract_extension(path.name), "application/octet-stream")
+
+
+async def read_upload_limited(upload, max_bytes: int, chunk_size: int = 1024 * 1024) -> bytes:
+    """Reads an UploadFile in bounded chunks so oversized uploads fail before exhausting RAM."""
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+        chunk = await upload.read(chunk_size)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > max_bytes:
+            max_mb = max(1, max_bytes // (1024 * 1024))
+            raise ScoreOSError(
+                f"File exceeds the {max_mb} MB upload limit.",
+                code="file_too_large",
+                status_code=413,
+            )
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def check_zip_bomb(file_path: Path, max_uncompressed_bytes: int = 250 * 1024 * 1024) -> None:
+    """Rejects Office ZIP archives whose expanded size exceeds a safe local ceiling."""
+    try:
+        with zipfile.ZipFile(file_path, "r") as zf:
+            total = sum(info.file_size for info in zf.infolist())
+            if total > max_uncompressed_bytes:
+                raise ScoreOSError(
+                    "Archive expands beyond the safe processing limit.",
+                    code="archive_too_large",
+                    status_code=400,
+                )
+    except zipfile.BadZipFile:
+        raise ScoreOSError(
+            f"'{file_path.name}' is not a valid archive.",
+            code="invalid_file_signature",
+            status_code=400,
+        ) from None
 
 
 def resolve_safe_child(base_dir: Path, relative_path: str) -> Path:

@@ -9,6 +9,8 @@ _SECRET_PATTERNS = [
     re.compile(r"(Bearer\s+)[A-Za-z0-9\-._~+/]+=*", re.IGNORECASE),
     re.compile(r"\b(sk-[A-Za-z0-9_\-]{8,})\b"),
     re.compile(r"\b(nvapi-[A-Za-z0-9_\-]{8,})\b"),
+    re.compile(r"\b(AIza[A-Za-z0-9_\-]{20,})\b"),
+    re.compile(r"\b(AQ\.[A-Za-z0-9_\-]{20,})\b"),
     re.compile(r"([\"']?api_key[\"']?\s*[:=]\s*[\"'])([^\"']+)([\"'])", re.IGNORECASE),
 ]
 
@@ -29,7 +31,9 @@ def redact_secrets(text: str) -> str:
     result = _SECRET_PATTERNS[0].sub(r"\1[REDACTED]", text)
     result = _SECRET_PATTERNS[1].sub("[REDACTED_KEY]", result)
     result = _SECRET_PATTERNS[2].sub("[REDACTED_KEY]", result)
-    result = _SECRET_PATTERNS[3].sub(r"\1[REDACTED]\3", result)
+    result = _SECRET_PATTERNS[3].sub("[REDACTED_KEY]", result)
+    result = _SECRET_PATTERNS[4].sub("[REDACTED_KEY]", result)
+    result = _SECRET_PATTERNS[5].sub(r"\1[REDACTED]\3", result)
     return result
 
 

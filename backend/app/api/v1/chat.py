@@ -4,10 +4,14 @@ from fastapi import APIRouter, Depends, File, Form, Query, UploadFile, status
 from fastapi.responses import FileResponse, StreamingResponse
 from sqlalchemy.orm import Session
 
+import threading
+
 from app.api.deps import AppContext, get_ctx
-from app.core.exceptions import NotFoundError
+from app.core.exceptions import NotFoundError, ScoreOSError
 from app.database.session import get_db, get_session_factory
-from app.document_processing.validators import resolve_safe_child
+from app.document_processing.validators import resolve_safe_child, safe_media_type
+
+_FASTEMBED_INSTALL_LOCK = threading.Lock()
 from app.models.chat import MessageAttachment
 from app.schemas.chat import (
     ConversationCreate,
@@ -207,18 +211,24 @@ async def install_and_download_local_embeddings(
             )
             import_err = get_fastembed_import_error()
             if import_err is not None:
-                emit("log", {"line": f"fastembed not ready ({import_err}). Installing automatically…"})
-                emit(
-                    "progress",
-                    {
-                        "stage": "installing_pkg",
-                        "percent": 12,
-                        "downloaded_mb": 0.0,
-                        "total_mb": MULTILINGUAL_E5_SMALL_EST_MB,
-                        "message": "Installing optional fastembed package…",
-                    },
-                )
-                ok, msg = _install_fastembed_package(log_cb=lambda line: emit("log", {"line": line}))
+                if not _FASTEMBED_INSTALL_LOCK.acquire(blocking=False):
+                    emit("error", {"message": "Another fastembed installation is already running. Please wait for it to finish."})
+                    return
+                try:
+                    emit("log", {"line": f"fastembed not ready ({import_err}). Installing automatically…"})
+                    emit(
+                        "progress",
+                        {
+                            "stage": "installing_pkg",
+                            "percent": 12,
+                            "downloaded_mb": 0.0,
+                            "total_mb": MULTILINGUAL_E5_SMALL_EST_MB,
+                            "message": "Installing optional fastembed package…",
+                        },
+                    )
+                    ok, msg = _install_fastembed_package(log_cb=lambda line: emit("log", {"line": line}))
+                finally:
+                    _FASTEMBED_INSTALL_LOCK.release()
                 if not ok:
                     emit("error", {"message": msg})
                     return
@@ -369,7 +379,16 @@ async def download_local_embeddings(
     )
 
     if get_fastembed_import_error() is not None:
-        ok, msg = await asyncio.to_thread(_install_fastembed_package)
+        if not _FASTEMBED_INSTALL_LOCK.acquire(blocking=False):
+            raise ScoreOSError(
+                "Another fastembed installation is already running. Please wait.",
+                code="fastembed_install_busy",
+                status_code=409,
+            )
+        try:
+            ok, msg = await asyncio.to_thread(_install_fastembed_package)
+        finally:
+            _FASTEMBED_INSTALL_LOCK.release()
         if not ok:
             raise ScoreOSError(msg, code="fastembed_install_failed", status_code=500)
         post_err = get_fastembed_import_error()
@@ -571,4 +590,4 @@ def get_attachment_file(
     target = resolve_safe_child(ctx.settings.data_dir, att.stored_path)
     if not target.is_file():
         raise NotFoundError("Attachment file")
-    return FileResponse(target, media_type=att.mime_type)
+    return FileResponse(target, media_type=safe_media_type(target))

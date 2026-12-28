@@ -282,12 +282,28 @@ def wipe_all_data(
         SubjectLearningProfile,
         UsageEvent,
     )
-    from app.models.pyq import PyqAttempt, PyqCluster, PyqPaper, PyqQuestion
+    from app.models.pyq import (
+        PyqAnalyticsSnapshot,
+        PyqAttempt,
+        PyqCluster,
+        PyqDuplicatePair,
+        PyqInsightsCache,
+        PyqMappingHistory,
+        PyqPaper,
+        PyqQuestion,
+        PyqQuestionTopic,
+    )
     from app.models.system import ActivityLog
+    from app.services.pyq_service import invalidate_paper_audit_cache
 
     # Clear relational tables in safe dependency order
     for model in (
         PyqAttempt,
+        PyqQuestionTopic,
+        PyqMappingHistory,
+        PyqDuplicatePair,
+        PyqAnalyticsSnapshot,
+        PyqInsightsCache,
         PyqQuestion,
         PyqCluster,
         PyqPaper,
@@ -321,6 +337,7 @@ def wipe_all_data(
     except Exception:
         pass
     db.commit()
+    invalidate_paper_audit_cache()
 
     # Reset local vector store collection cleanly
     try:

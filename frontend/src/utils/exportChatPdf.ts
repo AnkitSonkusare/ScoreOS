@@ -34,7 +34,8 @@ function collectHeadStyles(): string {
     if (node instanceof HTMLLinkElement && node.href) {
       chunks.push(`<link rel="stylesheet" href="${escapeHtml(node.href)}" />`);
     } else if (node instanceof HTMLStyleElement) {
-      chunks.push(`<style>${node.textContent || ""}</style>`);
+      const safeCss = (node.textContent || "").replace(/<\/style/gi, "<\\/style");
+      chunks.push(`<style>${safeCss}</style>`);
     }
   });
   return chunks.join("\n");
@@ -667,6 +668,7 @@ export async function exportChatToPdf(opts: ExportChatPdfOptions): Promise<void>
   const html = buildPrintHtml(opts);
   const iframe = document.createElement("iframe");
   iframe.setAttribute("aria-hidden", "true");
+  iframe.setAttribute("sandbox", "allow-same-origin allow-modals");
   iframe.style.position = "fixed";
   iframe.style.right = "0";
   iframe.style.bottom = "0";

@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 from app.api.deps import AppContext, get_ctx
 from app.core.exceptions import NotFoundError
 from app.database.session import get_db
-from app.document_processing.validators import resolve_safe_child
+from app.document_processing.validators import resolve_safe_child, safe_media_type
 from app.models.document import DocumentAsset, DocumentPage
 from app.schemas.document import (
     DocumentAssetOut,
@@ -215,7 +215,7 @@ def download_document(
     if not target.is_file():
         raise NotFoundError("Document file", doc.original_filename)
     headers = {"Content-Disposition": _content_disposition(doc.original_filename, attachment=download)}
-    return FileResponse(target, media_type=doc.mime_type, headers=headers)
+    return FileResponse(target, media_type=safe_media_type(target), headers=headers)
 
 
 @router.get("/assets/{asset_id}/file")
@@ -230,7 +230,7 @@ def get_asset_file(
     target = resolve_safe_child(ctx.settings.data_dir, asset.file_path)
     if not target.is_file():
         raise NotFoundError("Asset file")
-    return FileResponse(target, media_type=asset.mime_type)
+    return FileResponse(target, media_type=safe_media_type(target))
 
 
 @router.get("/jobs", response_model=list[ProcessingJobOut])

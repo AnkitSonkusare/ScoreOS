@@ -54,7 +54,7 @@ async def list_models(
 ) -> list[str]:
     endpoint = _models_endpoint(base_url)
     headers = _build_headers(api_key, provider_type)
-    async with httpx.AsyncClient(timeout=timeout_seconds) as client:
+    async with httpx.AsyncClient(timeout=timeout_seconds, follow_redirects=False) as client:
         try:
             resp = await client.get(endpoint, headers=headers)
         except httpx.TimeoutException:
@@ -112,7 +112,7 @@ async def test_connection(
         try:
             endpoint = _chat_endpoint(base_url)
             headers = _build_headers(api_key, provider_type)
-            async with httpx.AsyncClient(timeout=timeout_seconds) as client:
+            async with httpx.AsyncClient(timeout=timeout_seconds, follow_redirects=False) as client:
                 resp = await client.post(
                     endpoint,
                     headers=headers,
@@ -201,7 +201,7 @@ async def complete_chat_text(
     }
     max_attempts = 4
     last_err: Exception | None = None
-    async with httpx.AsyncClient(timeout=httpx.Timeout(timeout_seconds, connect=10.0)) as client:
+    async with httpx.AsyncClient(timeout=httpx.Timeout(timeout_seconds, connect=10.0), follow_redirects=False) as client:
         for attempt in range(max_attempts):
             try:
                 resp = await client.post(endpoint, headers=headers, json=payload)
@@ -275,7 +275,7 @@ async def stream_chat_completion(
     if reasoning_effort:
         payload["reasoning_effort"] = reasoning_effort
 
-    async with httpx.AsyncClient(timeout=httpx.Timeout(timeout_seconds, connect=15.0)) as client:
+    async with httpx.AsyncClient(timeout=httpx.Timeout(timeout_seconds, connect=15.0), follow_redirects=False) as client:
         for attempt in range(3):
             try:
                 async with client.stream("POST", endpoint, headers=headers, json=payload) as resp:

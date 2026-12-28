@@ -404,11 +404,16 @@ export function AcademicMarkdown({
                 );
               }
             }
+            const safeHref =
+              href &&
+              (/^(https?:|mailto:|#)/i.test(href.trim()) || href.trim().startsWith("/"))
+                ? href
+                : undefined;
             return (
               <a
-                href={href}
+                href={safeHref}
                 target="_blank"
-                rel="noreferrer"
+                rel="noopener noreferrer"
                 className="text-[var(--accent-primary)] hover:underline"
                 {...props}
               >

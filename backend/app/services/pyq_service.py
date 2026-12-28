@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from collections import OrderedDict
 from typing import Any
 
 from sqlalchemy import desc
@@ -47,7 +48,8 @@ def is_pyq_module_enabled(db: Session) -> bool:
     return bool(row.enabled)
 
 
-_PAPER_AUDIT_CACHE: dict[str, tuple[str, int, int, list[Any], Any]] = {}
+_PAPER_AUDIT_CACHE: OrderedDict[str, tuple[str, int, int, list[Any], Any]] = OrderedDict()
+_PAPER_AUDIT_CACHE_MAX = 128
 
 
 def invalidate_paper_audit_cache(paper_id: str | None = None) -> None:
@@ -118,6 +120,9 @@ def _serialize_paper_batched(
             instructions=p.instructions,
         )
         _PAPER_AUDIT_CACHE[p.id] = (stamp, q_count, actionable_count, issues, marks_info)
+        _PAPER_AUDIT_CACHE.move_to_end(p.id)
+        while len(_PAPER_AUDIT_CACHE) > _PAPER_AUDIT_CACHE_MAX:
+            _PAPER_AUDIT_CACHE.popitem(last=False)
 
     try:
         comp_issues = json.loads(p.completeness_issues_json or "[]")
