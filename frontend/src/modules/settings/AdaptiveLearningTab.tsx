@@ -16,6 +16,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import { AcademicMarkdown } from "@/components/common/AcademicMarkdown";
 import { Button } from "@/components/ui/Button";
 import { Input, Label, Select, Textarea } from "@/components/ui/FormControls";
 import { ConfirmDialog, Modal } from "@/components/ui/Overlay";
@@ -523,7 +524,7 @@ export function AdaptiveLearningTab() {
               rows={2}
               value={draft.academic_goals || ""}
               onChange={(e) => setDraft({ ...draft, academic_goals: e.target.value || null })}
-              placeholder="e.g. Score 85%+ in End Sem Quantum & Discrete Math, build clear intuition for derivations…"
+              placeholder="e.g. Score 85%+ in End Sem exams, build clear intuition for key concepts and problem-solving…"
             />
           </div>
 
@@ -533,7 +534,7 @@ export function AdaptiveLearningTab() {
               rows={2}
               value={draft.subject_interests || ""}
               onChange={(e) => setDraft({ ...draft, subject_interests: e.target.value || null })}
-              placeholder="e.g. software engineering, physics, everyday life"
+              placeholder="e.g. everyday life, sports, real-world examples"
             />
           </div>
         </div>
@@ -696,7 +697,7 @@ export function AdaptiveLearningTab() {
         <div>
           <h3 className="text-[14px] font-semibold">Per-Subject Strategy Overrides</h3>
           <p className="text-[12px] text-[var(--text-secondary)]">
-            Use different teaching styles for different subjects (e.g. Numerical for Physics, Hinglish + Visual for CS).
+            Use different teaching styles for different subjects (e.g. Step-by-step for quantitative courses, Visual + Analogies for theory courses).
           </p>
         </div>
         {subjects.length === 0 ? (
@@ -814,7 +815,9 @@ export function AdaptiveLearningTab() {
               <div key={g.id} className="flex flex-wrap items-center justify-between gap-3 py-3">
                 <div className="min-w-0 flex-1 space-y-1">
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="text-[13px] font-semibold text-[var(--text-primary)]">{g.concept}</span>
+                    <span className="text-[13px] font-semibold text-[var(--text-primary)]">
+                      <AcademicMarkdown inline content={g.concept} />
+                    </span>
                     <Badge tone={g.gap_type === "understanding" ? "warning" : "neutral"}>
                       {g.gap_type === "understanding" ? "Understanding" : "Missing notes"}
                     </Badge>
@@ -827,7 +830,12 @@ export function AdaptiveLearningTab() {
                   </div>
                   <p className="text-[11.5px] text-[var(--text-tertiary)]">
                     {SOURCE_LABELS[g.source] || g.source} · Last seen {formatRelativeDate(g.last_seen_at)}
-                    {g.description ? ` — ${g.description}` : ""}
+                    {g.description ? (
+                      <>
+                        {" — "}
+                        <AcademicMarkdown inline content={g.description} />
+                      </>
+                    ) : null}
                   </p>
                 </div>
                 <div className="flex items-center gap-1.5 shrink-0">
@@ -903,7 +911,7 @@ export function AdaptiveLearningTab() {
             <Input
               value={newGap.concept}
               onChange={(e) => setNewGap({ ...newGap, concept: e.target.value })}
-              placeholder="e.g. Eigenvalues & Diagonalization"
+              placeholder="e.g. Unit 2 Core Theorem / Case Analysis"
             />
           </div>
           <div className="grid grid-cols-2 gap-3">

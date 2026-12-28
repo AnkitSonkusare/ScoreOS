@@ -8,6 +8,7 @@ import threading
 import time
 from datetime import datetime, timezone
 
+import httpx
 from sqlalchemy.orm import Session
 
 from app.ai.providers.capabilities import check_model_image_capability
@@ -99,6 +100,33 @@ class ProcessingWorker:
         with self._active_lock:
             self._cancelled_job_ids.discard(job_id)
         await self._queue.put(job_id)
+
+    def schedule_pyq_auto_import(self, document_id: str) -> None:
+        """Schedules a safe background PYQ auto-import when a completed Library doc becomes category='pyq'."""
+        async def _runner() -> None:
+            try:
+                factory = get_session_factory()
+                with factory() as db:
+                    doc = db.query(Document).filter(Document.id == document_id).first()
+                    if doc and doc.category == "pyq" and doc.subject_id and doc.status == "completed":
+                        from app.services.pyq_parser_service import auto_import_pyq_from_document
+
+                        await auto_import_pyq_from_document(
+                            db,
+                            doc,
+                            settings=self._settings,
+                            vector_store=self._vector_store,
+                            secret_store=self._secret_store,
+                            replace_existing=False,
+                        )
+            except Exception as exc:
+                logger.warning("Background PYQ auto-import failed for %s: %s", document_id, exc)
+
+        try:
+            loop = asyncio.get_running_loop()
+            loop.create_task(_runner())
+        except RuntimeError:
+            pass
 
     async def cancel_all_jobs(self) -> dict[str, object]:
         """Stops all running and queued document-processing jobs immediately.
@@ -294,6 +322,9 @@ class ProcessingWorker:
 
             job.attempts += 1
             t_job_start = time.monotonic()
+            snap_job_id_outer = str(job.id)
+            snap_doc_id_outer = str(doc.id)
+            snap_doc_name_outer = str(doc.original_filename)
             if job.started_at is None:
                 job.started_at = datetime.now(timezone.utc)
             try:
@@ -456,12 +487,18 @@ class ProcessingWorker:
                             f"Primary Vision skipped ({'; '.join(skipped_reasons)}); "
                             f"switched to fallback '{primary_cand['name']} · {primary_cand['model']}'."
                         )
-                    vision_max_workers = 1 if bool(primary_cand["is_local"]) else 3
+                    vision_max_workers = 1 if bool(primary_cand["is_local"]) else 6
                     engine_label = (
                         f"Local Vision: {primary_cand['name']} · {primary_cand['model']}"
                         if bool(primary_cand["is_local"])
                         else f"Vision: {primary_cand['name']} · {primary_cand['model']}"
                     )
+
+                    shared_vision_client: httpx.Client | None = None
+                    if not bool(primary_cand["is_local"]):
+                        shared_vision_client = httpx.Client(
+                            limits=httpx.Limits(max_connections=16, max_keepalive_connections=10),
+                        )
 
                     def _call_vision(img_path):
                         if cancel_event.is_set():
@@ -481,6 +518,7 @@ class ProcessingWorker:
                                 timeout_seconds=int(c_info["timeout"]),
                                 provider_type=str(c_info["provider_type"]),
                                 cancel_event=cancel_event,
+                                http_client=shared_vision_client if not bool(c_info["is_local"]) else None,
                             )
                             if cancel_event.is_set():
                                 raise InterruptedError("Stopped by user")
@@ -586,6 +624,11 @@ class ProcessingWorker:
                     )
                 finally:
                     extraction_done.set()
+                    if "shared_vision_client" in locals() and shared_vision_client is not None:
+                        try:
+                            shared_vision_client.close()
+                        except Exception:
+                            pass
 
                 if cancel_event.is_set():
                     raise InterruptedError("Stopped by user")
@@ -703,41 +746,71 @@ class ProcessingWorker:
                 )
                 db.commit()
 
+                # Auto-import into PYQ Intelligence when uploaded to Library as category='pyq' with a subject
+                if doc.category == "pyq" and doc.subject_id and not cancel_event.is_set():
+                    try:
+                        from app.services.pyq_parser_service import auto_import_pyq_from_document
+
+                        await auto_import_pyq_from_document(
+                            db,
+                            doc,
+                            settings=self._settings,
+                            vector_store=self._vector_store,
+                            secret_store=self._secret_store,
+                            replace_existing=(job.job_type == "reprocess"),
+                        )
+                    except Exception as pyq_exc:
+                        logger.warning(
+                            "Auto-import to PYQ Intelligence skipped for %s: %s",
+                            doc.original_filename,
+                            pyq_exc,
+                        )
+
             except InterruptedError:
-                logger.info("Document processing stopped by user for %s", doc.id)
-                job.status = "failed"
-                job.progress = 0
-                job.stage_message = "Stopped by user"
-                job.error_message = "Stopped by user"
-                job.completed_at = datetime.now(timezone.utc)
-                if job.job_type != "embed_only":
-                    if doc.page_count > 0 and doc.word_count > 0:
-                        doc.status = "completed"
-                        doc.progress = 100
+                logger.info("Document processing stopped by user for %s", snap_doc_id_outer)
+                db.rollback()
+                live_doc = db.query(Document).filter(Document.id == snap_doc_id_outer).first()
+                live_job = db.query(ProcessingJob).filter(ProcessingJob.id == snap_job_id_outer).first()
+                if live_doc is None or live_job is None:
+                    return
+                live_job.status = "failed"
+                live_job.progress = 0
+                live_job.stage_message = "Stopped by user"
+                live_job.error_message = "Stopped by user"
+                live_job.completed_at = datetime.now(timezone.utc)
+                if live_job.job_type != "embed_only":
+                    if live_doc.page_count > 0 and live_doc.word_count > 0:
+                        live_doc.status = "completed"
+                        live_doc.progress = 100
                     else:
-                        doc.status = "failed"
-                        doc.progress = 0
-                    doc.error_message = "Stopped by user"
+                        live_doc.status = "failed"
+                        live_doc.progress = 0
+                    live_doc.error_message = "Stopped by user"
                 db.commit()
                 await event_hub.broadcast(
                     "job.updated",
                     {
-                        "job_id": job.id,
-                        "document_id": doc.id,
-                        "document_name": doc.original_filename,
+                        "job_id": live_job.id,
+                        "document_id": live_doc.id,
+                        "document_name": live_doc.original_filename,
                         "status": "failed",
                         "progress": 0,
                         "stage_message": "Stopped by user",
                         "error_message": "Stopped by user",
-                        "embedding_status": doc.embedding_status,
+                        "embedding_status": live_doc.embedding_status,
                     },
                 )
             except Exception as exc:
-                logger.exception("Document processing failed for %s: %s", doc.id, exc)
+                logger.exception("Document processing failed for %s: %s", snap_doc_id_outer, exc)
+                db.rollback()
+                live_doc = db.query(Document).filter(Document.id == snap_doc_id_outer).first()
+                live_job = db.query(ProcessingJob).filter(ProcessingJob.id == snap_job_id_outer).first()
+                if live_doc is None or live_job is None:
+                    return
                 await self._update_state(
                     db,
-                    job,
-                    doc,
+                    live_job,
+                    live_doc,
                     status="failed",
                     progress=0,
                     message="Processing failed",
@@ -747,9 +820,9 @@ class ProcessingWorker:
                     ActivityLog(
                         event_type="document_failed",
                         entity_type="document",
-                        entity_id=doc.id,
-                        subject_id=doc.subject_id,
-                        title=f"Failed processing {doc.original_filename}",
+                        entity_id=live_doc.id,
+                        subject_id=live_doc.subject_id,
+                        title=f"Failed processing {live_doc.original_filename}",
                         detail=str(exc)[:300],
                     )
                 )

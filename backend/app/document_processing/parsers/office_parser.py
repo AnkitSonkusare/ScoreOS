@@ -62,7 +62,7 @@ def parse_docx(
     on_progress: Any = None,
     vision_fn: Any = None,
     cancel_event: Any = None,
-    vision_max_workers: int = 3,
+    vision_max_workers: int = 6,
 ) -> ParsedDocument:
     import docx
     from docx.oxml.table import CT_Tbl
@@ -167,8 +167,8 @@ def parse_docx(
     fallback_texts: dict[int, str] = {}
     for idx, (title, render_lines, text_lines, tables, raw_tables) in enumerate(sections, start=1):
         t_start = time.monotonic()
-        render_target = doc_assets_dir / f"vision_p{idx}.png"
-        preview_target = doc_assets_dir / f"preview_p{idx}.png" if idx <= 40 else None
+        render_target = doc_assets_dir / f"vision_p{idx}.jpg"
+        preview_target = doc_assets_dir / f"preview_p{idx}.jpg" if idx <= 40 else None
         page_imgs = embedded_paths if idx == len(sections) else []
         _, saved_prev = render_page_content_to_png(
             title=title,
@@ -259,7 +259,7 @@ def parse_pptx(
     on_progress: Any = None,
     vision_fn: Any = None,
     cancel_event: Any = None,
-    vision_max_workers: int = 3,
+    vision_max_workers: int = 6,
 ) -> ParsedDocument:
     from pptx import Presentation
     from pptx.enum.shapes import MSO_SHAPE_TYPE
@@ -346,8 +346,8 @@ def parse_pptx(
                 render_lines.append("")
                 render_lines.append(f"Speaker Notes: {notes}")
 
-        render_target = doc_assets_dir / f"vision_p{slide_num}.png"
-        preview_target = doc_assets_dir / f"preview_p{slide_num}.png" if slide_num <= 40 else None
+        render_target = doc_assets_dir / f"vision_p{slide_num}.jpg"
+        preview_target = doc_assets_dir / f"preview_p{slide_num}.jpg" if slide_num <= 40 else None
         _, saved_prev = render_page_content_to_png(
             title=f"Slide {slide_num}: {slide_title}" if slide_title else f"Slide {slide_num}",
             lines=render_lines,

@@ -1,9 +1,11 @@
 import { useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { Link } from "react-router-dom";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { motion } from "framer-motion";
-import { Blocks, Lock } from "lucide-react";
+import { ArrowUpRight, Blocks, Lock } from "lucide-react";
 import { Badge, Skeleton } from "@/components/ui/Primitives";
 import { api } from "@/services/apiClient";
+import { useAppStore } from "@/stores/useAppStore";
 import type { ModuleManifestItem } from "@/types/api";
 
 const CATEGORIES = [
@@ -17,9 +19,30 @@ const CATEGORIES = [
 
 export function ModulesPage() {
   const [category, setCategory] = useState<string>("all");
+  const queryClient = useQueryClient();
+  const pushToast = useAppStore((s) => s.pushToast);
   const { data: modules = [], isLoading } = useQuery({
     queryKey: ["modules"],
     queryFn: () => api.get<ModuleManifestItem[]>("/modules"),
+  });
+
+  const toggleMut = useMutation({
+    mutationFn: ({ id, enabled }: { id: string; enabled: boolean }) =>
+      api.patch<ModuleManifestItem>(`/modules/${id}`, { enabled }),
+    onSuccess: (updated) => {
+      queryClient.invalidateQueries({ queryKey: ["modules"] });
+      queryClient.invalidateQueries({ queryKey: ["adaptive-overview"] });
+      pushToast({
+        title: `${updated.name} ${updated.enabled ? "enabled" : "disabled"}`,
+        description:
+          updated.id === "pyq_intelligence"
+            ? updated.enabled
+              ? "PYQ embeddings and hot-topic hints are now active in AI Chat."
+              : "PYQ embeddings are paused in AI Chat."
+            : undefined,
+        variant: "info",
+      });
+    },
   });
 
   if (isLoading) {
@@ -50,7 +73,7 @@ export function ModulesPage() {
             Modules
           </h2>
           <p className="mt-1 text-[13px] text-[var(--text-secondary)] max-w-2xl">
-            Extensible architecture separating Core Phase 0–2 systems from upcoming optional capabilities.
+            Extensible architecture separating Core Phase 0–3 systems from upcoming optional capabilities.
           </p>
         </div>
       </div>
@@ -97,13 +120,29 @@ export function ModulesPage() {
               <div className="flex items-center justify-between gap-2">
                 <div className="inline-flex items-center gap-2">
                   <span
-                    className={`status-led ${m.is_core ? "status-led-online" : "status-led-off"}`}
+                    className={`status-led ${m.is_core || m.enabled ? "status-led-online" : "status-led-off"}`}
                   />
-                  <Badge tone={m.is_core ? "success" : "neutral"}>{m.status_label}</Badge>
+                  <Badge tone={m.is_core || m.enabled ? "success" : "neutral"}>{m.status_label}</Badge>
                 </div>
-                <span className="font-mono text-[10px] uppercase tracking-[0.06em] text-[var(--text-tertiary)]">
-                  {m.category}
-                </span>
+                <div className="flex items-center gap-2">
+                  {m.is_implemented && !m.is_core && (
+                    <button
+                      type="button"
+                      disabled={toggleMut.isPending}
+                      onClick={() => toggleMut.mutate({ id: m.id, enabled: !m.enabled })}
+                      className={`h-6 rounded-full border px-2 text-[10.5px] font-medium cursor-pointer transition-colors ${
+                        m.enabled
+                          ? "border-[var(--status-success)]/40 bg-[var(--status-success-soft)]/50 text-[var(--status-success)]"
+                          : "border-[var(--border-default)] bg-[var(--surface-panel)] text-[var(--text-tertiary)]"
+                      }`}
+                    >
+                      {m.enabled ? "On" : "Off"}
+                    </button>
+                  )}
+                  <span className="font-mono text-[10px] uppercase tracking-[0.06em] text-[var(--text-tertiary)]">
+                    {m.category}
+                  </span>
+                </div>
               </div>
 
               <div>
@@ -135,6 +174,13 @@ export function ModulesPage() {
                   <span className="inline-flex items-center gap-1 font-sans">
                     <Lock className="h-3 w-3" /> Required
                   </span>
+                ) : m.is_implemented && m.routes[0] ? (
+                  <Link
+                    to={m.routes[0]}
+                    className="inline-flex items-center gap-1 font-sans font-semibold text-[var(--accent-primary)] hover:underline"
+                  >
+                    Open module <ArrowUpRight className="h-3.5 w-3.5" />
+                  </Link>
                 ) : (
                   <span className="truncate">
                     {m.dependencies.length > 0 ? `req: ${m.dependencies[0]}` : "standalone"}

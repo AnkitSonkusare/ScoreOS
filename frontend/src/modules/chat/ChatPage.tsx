@@ -223,12 +223,14 @@ export function ChatPage() {
   const [mentionActiveIdx, setMentionActiveIdx] = useState<number>(0);
   const [uploadingInChat, setUploadingInChat] = useState<{ label: string; progress: number } | null>(null);
 
-  // Sync URL query params (?subject=&unit=&topic=) when arriving from Workspace without creating an empty chat row
+  // Sync URL query params (?subject=&unit=&topic=&mode=&prompt=) when arriving from Workspace or PYQ Intelligence
   useEffect(() => {
     if (conversationId) return;
     const qsSubj = searchParams.get("subject");
     const qsUnit = searchParams.get("unit");
     const qsTopic = searchParams.get("topic");
+    const qsMode = searchParams.get("mode") as TeachingMode | null;
+    const qsPrompt = searchParams.get("prompt");
     if (qsTopic) {
       setNewScopeType("topic");
       if (qsSubj) setNewSubjectId(qsSubj);
@@ -244,6 +246,12 @@ export function ChatPage() {
       setNewSubjectId(qsSubj);
       setNewUnitId("");
       setNewTopicId("");
+    }
+    if (qsMode && ["auto", "concept", "exam", "deep", "revision", "numerical", "doubt", "visual", "socratic"].includes(qsMode)) {
+      setDraftTeachingMode(qsMode);
+    }
+    if (qsPrompt) {
+      setInput(qsPrompt);
     }
   }, [conversationId, searchParams]);
 

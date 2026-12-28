@@ -20,6 +20,17 @@ from app.models.document import (
     DocumentPage,
     ProcessingJob,
 )
+from app.models.pyq import (
+    PyqAnalyticsSnapshot,
+    PyqAttempt,
+    PyqCluster,
+    PyqDuplicatePair,
+    PyqInsightsCache,
+    PyqMappingHistory,
+    PyqPaper,
+    PyqQuestion,
+    PyqQuestionTopic,
+)
 from app.models.system import ActivityLog, AppSetting, LearnerProfile, ModuleState
 
 __all__ = [
@@ -46,4 +57,13 @@ __all__ = [
     "LearningSignal",
     "AdaptationSuggestion",
     "UsageEvent",
+    "PyqPaper",
+    "PyqCluster",
+    "PyqQuestion",
+    "PyqQuestionTopic",
+    "PyqMappingHistory",
+    "PyqDuplicatePair",
+    "PyqAttempt",
+    "PyqAnalyticsSnapshot",
+    "PyqInsightsCache",
 ]

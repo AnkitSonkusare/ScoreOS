@@ -16,7 +16,7 @@ This iteration implements strictly **Phase 0 (Foundation and Architecture)** and
 - Provider-independent AI integration layer supporting any OpenAI-compatible API (OpenRouter, NVIDIA NIM, Ollama, LM Studio, custom endpoints), encrypted local API-key storage, connection testing, task-based model assignment (chat & embeddings), and SSE streaming responses.
 - Integrated Academic AI Chat with conversations (create, rename, delete), scope selection (entire library, subject, topic), streaming Markdown/KaTeX/code/table rendering, image and file attachments, copy, regenerate, inline citations, and source inspector drawer.
 - Learn workspace (phase-1 MVP study companion jumping directly into subject/topic grounded notes, syllabus checklist, and scoped AI session).
-- Module Manager displaying the core system plus registered future module slots (`pyq_intelligence`, `exam_simulator`, `answer_evaluation`, `mistake_memory`, `marks_analytics`, `marks_prediction`, `smart_revision`, `study_planner`, `knowledge_graph`, `pdf_studio`, `viva_preparation`, `formula_lab`, `flashcards`, `learning_analytics`, `research_assistant`) with real activation metadata and honest "Planned" status.
+- Module Manager displaying the core system plus registered future module slots (`pyq_intelligence`, `exam_simulator`, `answer_evaluation`, `mistake_memory`, `marks_analytics`, `marks_prediction`, `smart_revision`, `study_planner`, `knowledge_graph`, `viva_preparation`, `formula_lab`, `flashcards`, `learning_analytics`, `research_assistant`) with real activation metadata and honest "Planned" status.
 - Comprehensive Settings: General (theme, appearance, accent preference), AI Providers (CRUD, test connection, defaults, embeddings, explicit external-API privacy notice), Storage (data dirs, DB stats, disk usage, integrity check, backup download, full reindex), Academic Preferences (language, explanation complexity, learning pace, teaching style, base system prompt).
 
 ### Explicitly Excluded (Future Phases)
@@ -24,7 +24,7 @@ This iteration implements strictly **Phase 0 (Foundation and Architecture)** and
 - Full Exam Simulator and timer-based assessments (Phase 4).
 - Answer-sheet evaluation and Mistake Memory (Phase 5).
 - Marks prediction / what-if SGPA analytics (Phase 5).
-- Adaptive learner engine mastery updates, Smart Revision SM-2, Study Planner, Knowledge Graph, PDF Studio generation (Phases 2, 6, 7).
+- Adaptive learner engine mastery updates, Smart Revision SM-2, Study Planner, Knowledge Graph (Phases 2, 6).
 - Multi-user auth, cloud sync, remote DB hosting.
 
 ---

@@ -91,7 +91,10 @@ def update_document(
     db: Session = Depends(get_db),
     ctx: AppContext = Depends(get_ctx),
 ) -> DocumentOut:
-    return document_service.update_document(db, document_id, payload, vector_store=ctx.vector_store)
+    updated = document_service.update_document(db, document_id, payload, vector_store=ctx.vector_store)
+    if updated.category == "pyq" and updated.subject_id and updated.status == "completed":
+        ctx.worker.schedule_pyq_auto_import(updated.id)
+    return updated
 
 
 @router.delete("/documents/{document_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -142,7 +145,9 @@ def get_page_preview(
     target = resolve_safe_child(ctx.settings.data_dir, page.preview_path)
     if not target.is_file():
         raise NotFoundError("Page preview file")
-    return FileResponse(target, media_type="image/png")
+    ext = target.suffix.lower()
+    media = "image/jpeg" if ext in (".jpg", ".jpeg") else ("image/webp" if ext == ".webp" else "image/png")
+    return FileResponse(target, media_type=media)
 
 
 @router.get("/documents/{document_id}/chunks", response_model=list[DocumentChunkOut])

@@ -5,6 +5,7 @@ import logging
 import os
 import shutil
 import threading
+import time
 from pathlib import Path
 from typing import Any, Literal
 
@@ -24,6 +25,7 @@ _lock = threading.Lock()
 _custom_models_registered = False
 _cached_model_key: tuple[str, str] | None = None
 _cached_model: Any = None
+_cached_availability: dict[tuple[str, str], tuple[float, bool]] = {}
 
 
 def get_fastembed_import_error() -> str | None:
@@ -132,12 +134,22 @@ def is_fastembed_model_cached(
     model: str = DEFAULT_LOCAL_EMBEDDING_MODEL,
 ) -> bool:
     """Returns True only when fastembed is importable AND a complete ONNX model is cached on disk."""
+    key = (str((cache_dir or get_default_fastembed_cache_dir()).resolve()), model)
+    now = time.monotonic()
+    hit = _cached_availability.get(key)
+    if hit and hit[0] > now and hit[1]:
+        return True
     if not is_fastembed_available():
         return False
     dirs = [get_default_fastembed_cache_dir()]
     if cache_dir is not None:
         dirs.insert(0, cache_dir)
-    return any(dir_has_complete_model(d, model) for d in dirs)
+    ok = any(dir_has_complete_model(d, model) for d in dirs)
+    if ok:
+        _cached_availability[key] = (now + 30.0, True)
+    else:
+        _cached_availability.pop(key, None)
+    return ok
 
 
 def _get_model(model_name: str, cache_dir: Path) -> Any:

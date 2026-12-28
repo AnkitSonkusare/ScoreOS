@@ -575,7 +575,7 @@ export function ImportSyllabusModal({
                           next[idx] = { ...next[idx], title: e.target.value };
                           setDraft({ ...draft, units: next });
                         }}
-                        placeholder="e.g. Combinatorics"
+                        placeholder="e.g. Core Foundations & Key Concepts"
                       />
                     </div>
                     <div className="col-span-2">

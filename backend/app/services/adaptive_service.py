@@ -840,6 +840,19 @@ def build_adaptive_context_block(
         g_list = "; ".join(f"{g.concept}({g.severity},x{g.hit_count})" for g in open_gaps)
         lines.append(f"weak={g_list} (reinforce briefly if relevant)")
 
+    # Compact ~15-token PYQ hot-topics hook ONLY when pyq_intelligence module is active
+    if subject_id:
+        try:
+            from app.services.pyq_analytics_service import get_hot_pyq_summary_for_prompt
+            from app.services.pyq_service import is_pyq_module_enabled
+
+            if is_pyq_module_enabled(db):
+                hot_pyq = get_hot_pyq_summary_for_prompt(db, subject_id)
+                if hot_pyq:
+                    lines.append(f"pyq_hot={hot_pyq}")
+        except Exception:
+            pass
+
     block = "\n".join(lines)
 
     meta = {

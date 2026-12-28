@@ -43,7 +43,7 @@ def parse_pdf(
     on_progress: Any = None,
     vision_fn: Any = None,
     cancel_event: Any = None,
-    vision_max_workers: int = 3,
+    vision_max_workers: int = 6,
 ) -> ParsedDocument:
     """Renders PDF pages via pypdfium2 for Vision AI, with automatic PDFium text fallback."""
     import pypdfium2 as pdfium
@@ -97,48 +97,56 @@ def parse_pdf(
                 if embedded_text:
                     fallback_texts[len(pages)] = embedded_text
 
-                # Render lightweight preview thumbnail (scale=1.2)
-                if page_num <= max_preview_pages:
+                # Single-pass render: size directly to Vision's 1280px cap and save fast JPEG (no PNG->resize->JPEG round-trip!)
+                pw, ph = page.get_size()
+                max_pt = max(float(pw or 1.0), float(ph or 1.0), 1.0)
+                if vision_fn is not None:
+                    render_scale = min(2.0, 1280.0 / max_pt)
+                else:
+                    render_scale = min(1.2, 920.0 / max_pt)
+                render_scale = max(0.5, render_scale)
+
+                if vision_fn is not None or page_num <= max_preview_pages:
+                    bitmap = page.render(scale=render_scale)
                     try:
-                        prev_bitmap = page.render(scale=1.2)
-                        try:
-                            prev_img = prev_bitmap.to_pil().convert("RGB")
-                            preview_path = doc_assets_dir / f"preview_p{page_num}.png"
-                            prev_img.save(preview_path, format="PNG")
-                            preview_rel = preview_path.relative_to(data_dir).as_posix()
-                            assets.append(
-                                ParsedAsset(
-                                    page_number=page_num,
-                                    asset_type="page_preview",
-                                    relative_path=preview_rel,
-                                    mime_type="image/png",
-                                    width=prev_img.width,
-                                    height=prev_img.height,
-                                    caption=f"Page {page_num} preview",
+                        pil_img = bitmap.to_pil().convert("RGB")
+                        if vision_fn is not None:
+                            vision_target = doc_assets_dir / f"vision_p{page_num}.jpg"
+                            pil_img.save(vision_target, format="JPEG", quality=82)
+                            pending_vision_jobs.append(
+                                (
+                                    len(pages),
+                                    page_num,
+                                    vision_target,
+                                    int((time.monotonic() - t_page_start) * 1000),
                                 )
                             )
-                        finally:
-                            prev_bitmap.close()
-                    except Exception as pex:
-                        logger.debug("Preview render failed on page %d: %s", page_num, pex)
-
-                if vision_fn is not None:
-                    vision_target = doc_assets_dir / f"vision_p{page_num}.png"
-                    hi_bitmap = page.render(scale=2.0)
-                    try:
-                        hi_img = hi_bitmap.to_pil().convert("RGB")
-                        hi_img.save(vision_target, format="PNG")
+                        if page_num <= max_preview_pages:
+                            try:
+                                prev_img = pil_img
+                                if max(pil_img.width, pil_img.height) > 920:
+                                    prev_img = pil_img.copy()
+                                    prev_img.thumbnail((920, 920))
+                                preview_path = doc_assets_dir / f"preview_p{page_num}.jpg"
+                                prev_img.save(preview_path, format="JPEG", quality=78)
+                                preview_rel = preview_path.relative_to(data_dir).as_posix()
+                                assets.append(
+                                    ParsedAsset(
+                                        page_number=page_num,
+                                        asset_type="page_preview",
+                                        relative_path=preview_rel,
+                                        mime_type="image/jpeg",
+                                        width=prev_img.width,
+                                        height=prev_img.height,
+                                        caption=f"Page {page_num} preview",
+                                    )
+                                )
+                            except Exception as pex:
+                                logger.debug("Preview save failed on page %d: %s", page_num, pex)
                     finally:
-                        hi_bitmap.close()
-                    pending_vision_jobs.append(
-                        (
-                            len(pages),
-                            page_num,
-                            vision_target,
-                            int((time.monotonic() - t_page_start) * 1000),
-                        )
-                    )
-                else:
+                        bitmap.close()
+
+                if vision_fn is None:
                     text = embedded_text
                     if not text:
                         page_error = "No selectable text found and no Vision model configured."

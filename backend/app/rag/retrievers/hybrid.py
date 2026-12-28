@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from pathlib import Path
 from typing import Any
 
@@ -238,11 +239,13 @@ def _compute_rerank_boost(
     return boost
 
 
-_MATH_CUE_TOKENS = (
-    "$$", "\\frac", "\\sqrt", "\\lambda", "\\hbar", "\\psi", "\\Delta",
-    "=", "kg", "m/s", "eV", "nm", "Hz", "example", "given", "calculate",
-    "find ", "solution", "numerical", "problem", "formula", "expression",
+# Subject-agnostic quantitative / worked-problem cues (no domain-specific units or symbols)
+_QUANT_CUE_TOKENS = (
+    "$$", "\\frac", "\\sqrt", "\\sum", "\\int", "\\prod",
+    "=", "%", "example", "given", "calculate", "compute", "solve",
+    "find ", "solution", "numerical", "problem", "formula", "expression", "step ",
 )
+_NUMERIC_UNIT_RE = re.compile(r"\b\d+(?:\.\d+)?\s*(?:[a-zA-Z%°/]{1,8})\b")
 
 
 def fetch_scoped_study_chunks(
@@ -293,8 +296,10 @@ def fetch_scoped_study_chunks(
             hits = sum(1 for t in topic_terms if t in text_low or t in sec_low)
             sc += (hits / len(topic_terms)) * 1.2
         if intent == "numerical":
-            sc += sum(0.35 for tok in _MATH_CUE_TOKENS if tok.lower() in text_low)
-            if any(k in text_low for k in ("example", "calculate", "find ", "given:", "sol.", "numerical")):
+            sc += sum(0.35 for tok in _QUANT_CUE_TOKENS if tok.lower() in text_low)
+            num_unit_hits = len(_NUMERIC_UNIT_RE.findall(ch.content or ""))
+            sc += min(1.5, num_unit_hits * 0.25)
+            if any(k in text_low for k in ("example", "calculate", "compute", "solve", "find ", "given:", "sol.", "numerical")):
                 sc += 1.4
             if "$$" in (ch.content or "") or "\\frac" in (ch.content or ""):
                 sc += 0.9

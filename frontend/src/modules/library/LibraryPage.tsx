@@ -85,8 +85,10 @@ export function LibraryPage() {
     if (d) setSelectedDocId(d);
     if (searchParams.get("upload") === "1") {
       setUploadSubjectId(searchParams.get("subject") || "");
+      setUploadUnitId(searchParams.get("unit") || "");
       setUploadOpen(true);
       searchParams.delete("upload");
+      searchParams.delete("unit");
       setSearchParams(searchParams, { replace: true });
     }
   }, [searchParams, setSearchParams]);

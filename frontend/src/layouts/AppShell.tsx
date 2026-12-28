@@ -78,16 +78,26 @@ export function AppShell() {
   }, [navigate, mobileMenuOpen, setMobileMenuOpen]);
 
   const finishedJobIdsRef = useRef<Set<string>>(new Set());
+  const lastInvalidateRef = useRef<number>(0);
 
   useEffect(() => {
     const disconnect = createEventSocket((evt) => {
       if (evt.type === "job.updated") {
-        queryClient.invalidateQueries({ queryKey: ["documents"] });
-        queryClient.invalidateQueries({ queryKey: ["jobs"] });
-        queryClient.invalidateQueries({ queryKey: ["dashboard"] });
         const docId = evt.payload.document_id as string | undefined;
         const jobId = String(evt.payload.job_id || docId || "job");
         const status = String(evt.payload.status || "processing");
+        const isTerminalOrStart =
+          status === "completed" || status === "failed" || status === "queued" || status === "processing";
+        const nowTs = Date.now();
+        if (isTerminalOrStart || nowTs - lastInvalidateRef.current > 3500) {
+          lastInvalidateRef.current = nowTs;
+          queryClient.invalidateQueries({ queryKey: ["documents"] });
+          queryClient.invalidateQueries({ queryKey: ["jobs"] });
+          queryClient.invalidateQueries({ queryKey: ["dashboard"] });
+          if (docId) {
+            queryClient.invalidateQueries({ queryKey: ["document", docId] });
+          }
+        }
         const progress = Number(evt.payload.progress || 15);
         const pageCurrent = evt.payload.page_current as number | undefined;
         const pageTotal = evt.payload.page_total as number | undefined;
@@ -95,10 +105,6 @@ export function AppShell() {
         const engineLabel = String(evt.payload.engine_label || "Vision AI · FTS5");
         const durationMs =
           typeof evt.payload.duration_ms === "number" ? evt.payload.duration_ms : undefined;
-
-        if (docId) {
-          queryClient.invalidateQueries({ queryKey: ["document", docId] });
-        }
 
         const currentTask = useAppStore.getState().activeTask;
         const preservedStart =
@@ -175,6 +181,80 @@ export function AppShell() {
               embedding:
                 embStatus === "completed" ? "Qdrant enabled" : "Keyword index (FTS5)",
             },
+          });
+        }
+      } else if (evt.type === "pyq.updated") {
+        queryClient.invalidateQueries({ queryKey: ["pyq-analytics"] });
+        queryClient.invalidateQueries({ queryKey: ["pyq-papers"] });
+        queryClient.invalidateQueries({ queryKey: ["pyq-questions"] });
+        queryClient.invalidateQueries({ queryKey: ["documents"] });
+
+        const jobId = String(evt.payload.job_id || "pyq-job");
+        const stageKey = String(evt.payload.stage_key || "extract");
+        const progress = Number(evt.payload.progress || 20);
+        const done = Boolean(evt.payload.done);
+        const error = evt.payload.error ? String(evt.payload.error) : null;
+        const durationMs =
+          typeof evt.payload.duration_ms === "number" ? evt.payload.duration_ms : undefined;
+        const title = String(evt.payload.title || "PYQ Intelligence");
+        const filename = evt.payload.filename ? String(evt.payload.filename) : undefined;
+        const message = String(evt.payload.stage_message || "Processing PYQ paper…");
+        const techMeta = (evt.payload.tech_meta as Record<string, string | number | undefined>) || {};
+
+        const currentTask = useAppStore.getState().activeTask;
+        const preservedStart =
+          currentTask && currentTask.id === jobId ? currentTask.startedAt : undefined;
+
+        if (error) {
+          finishedJobIdsRef.current.add(jobId);
+          setActiveTask({
+            id: jobId,
+            kind: "pyq",
+            title: "PYQ import failed",
+            filename,
+            stageKey,
+            stageMessage: message,
+            progress,
+            done: true,
+            error,
+            startedAt: preservedStart,
+            durationMs,
+            techMeta,
+          });
+        } else if (done) {
+          finishedJobIdsRef.current.add(jobId);
+          setActiveTask({
+            id: jobId,
+            kind: "pyq",
+            title,
+            filename,
+            stageKey: "completed",
+            stageMessage: message,
+            progress: 100,
+            done: true,
+            startedAt: preservedStart,
+            durationMs,
+            techMeta,
+          });
+          if (evt.payload.paper_id) {
+            pushToast({
+              title: "PYQ paper ready",
+              description: message,
+              variant: "success",
+            });
+          }
+        } else {
+          if (finishedJobIdsRef.current.has(jobId)) return;
+          setActiveTask({
+            id: jobId,
+            kind: "pyq",
+            title,
+            filename,
+            stageKey,
+            stageMessage: message,
+            progress,
+            startedAt: preservedStart,
+            techMeta,
           });
         }
       }

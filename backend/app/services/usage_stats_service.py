@@ -25,6 +25,7 @@ PURPOSE_LABELS: dict[str, str] = {
     "memory_summary": "Chat Memory Summary",
     "gap_extractor": "Background Gap Extractor",
     "syllabus_import": "Syllabus Import",
+    "pyq_import": "PYQ Paper Import",
 }
 
 

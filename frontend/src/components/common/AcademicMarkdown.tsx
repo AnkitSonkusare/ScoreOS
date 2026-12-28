@@ -140,6 +140,17 @@ export function normalizeAcademicMarkdown(raw: string): string {
           if (seg.startsWith("`") && seg.endsWith("`")) return seg;
 
           let s = seg;
+          // Convert stray HTML line breaks and entities from Vision/table exports into clean Markdown
+          s = s.replace(/<br\s*\/?>/gi, "\n");
+          s = s.replace(/&nbsp;|&#0*160;|&#x0*a0;/gi, " ");
+          // Clean literal escaped asterisks inside prose/bold (e.g., **AND \* (NOT ⊗ OR)**)
+          const nonMathParts = s.split(/(\$\$[\s\S]*?\$\$|\$[^$\n]+\$)/g);
+          s = nonMathParts
+            .map((chunk) => {
+              if (chunk.startsWith("$")) return chunk;
+              return chunk.replace(/\\\*/g, "∗");
+            })
+            .join("");
           // Convert LaTeX block delimiters \[ ... \] -> $$ ... $$ with blank lines
           s = s.replace(/\\\[([\s\S]*?)\\\]/g, (_m, expr: string) => {
             return `\n\n$$\n${expr.trim()}\n$$\n\n`;
@@ -336,12 +347,14 @@ export function AcademicMarkdown({
   citations,
   onCitationClick,
   streaming = false,
+  inline = false,
 }: {
   content: string;
   className?: string;
   citations?: Citation[];
   onCitationClick?: (citation: Citation) => void;
   streaming?: boolean;
+  inline?: boolean;
 }) {
   const citationMap = useMemo(() => {
     const map = new Map<number, Citation>();
@@ -356,8 +369,18 @@ export function AcademicMarkdown({
     return injectCitationLinks(normalized, new Set(citationMap.keys()));
   }, [content, citationMap, streaming]);
 
+  const Tag = inline ? "span" : "div";
+
   return (
-    <div className={cn("scoreos-prose break-words", streaming && "scoreos-streaming", className)}>
+    <Tag
+      className={cn(
+        inline
+          ? "scoreos-prose-inline break-words [&_p]:inline [&_p]:m-0"
+          : "scoreos-prose break-words",
+        streaming && "scoreos-streaming",
+        className
+      )}
+    >
       <ReactMarkdown
         remarkPlugins={[remarkGfm, remarkMath]}
         rehypePlugins={[[rehypeKatex, { throwOnError: false, strict: "ignore" }], rehypeHighlight]}
@@ -397,6 +420,6 @@ export function AcademicMarkdown({
       >
         {prepared}
       </ReactMarkdown>
-    </div>
+    </Tag>
   );
 }

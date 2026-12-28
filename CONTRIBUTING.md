@@ -10,7 +10,7 @@ The current open-source release is the **Base Version (Phase 0 & Phase 1)**:
 - Grounded AI Study Chat (multi-provider, streaming SSE, citations, syllabus-gap ask-first, Save as Note)
 - Module Manager & Local Settings
 
-Future modules (PYQ Intelligence, Exam Simulator, Answer Evaluation, Mistake Memory, Marks Analytics, Marks Prediction, Smart Revision, Study Planner, Knowledge Graph, PDF Studio) are tracked as roadmap slots inside the Module Manager.
+Phase 3 (**PYQ Exam Coach**) is implemented as a toggleable module under `backend/app/services/pyq/` and `frontend/src/modules/pyq/`. Future modules (Exam Simulator, Answer Evaluation, Mistake Memory, Marks Analytics, Marks Prediction, Smart Revision, Study Planner, Knowledge Graph) are tracked as roadmap slots inside the Module Manager.
 
 ## Local Setup
 1. Run the setup script for your OS (`scripts/setup.ps1` on Windows or `scripts/setup.sh` on macOS/Linux).

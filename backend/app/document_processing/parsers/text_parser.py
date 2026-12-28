@@ -50,8 +50,8 @@ def _render_and_maybe_vision(
         preview_rel: str | None = None
         render_target: Path | None = None
         if doc_assets_dir and data_dir:
-            render_target = doc_assets_dir / f"vision_p{idx}.png"
-            preview_target = doc_assets_dir / f"preview_p{idx}.png" if idx <= 40 else None
+            render_target = doc_assets_dir / f"vision_p{idx}.jpg"
+            preview_target = doc_assets_dir / f"preview_p{idx}.jpg" if idx <= 40 else None
             _, saved_prev = render_page_content_to_png(
                 title=spec.get("title"),
                 lines=spec.get("lines") or [],

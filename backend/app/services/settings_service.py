@@ -282,10 +282,15 @@ def wipe_all_data(
         SubjectLearningProfile,
         UsageEvent,
     )
+    from app.models.pyq import PyqAttempt, PyqCluster, PyqPaper, PyqQuestion
     from app.models.system import ActivityLog
 
     # Clear relational tables in safe dependency order
     for model in (
+        PyqAttempt,
+        PyqQuestion,
+        PyqCluster,
+        PyqPaper,
         LearningSignal,
         AdaptationSuggestion,
         KnowledgeGap,
@@ -320,6 +325,7 @@ def wipe_all_data(
     # Reset local vector store collection cleanly
     try:
         vector_store.reset_collection()
+        vector_store.reset_pyq_collections()
     except Exception:
         try:
             # Fallback: recreate qdrant directory contents safely

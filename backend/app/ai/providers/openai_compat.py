@@ -171,6 +171,9 @@ async def test_connection(
     }
 
 
+_TRANSIENT_CHAT_STATUSES = (429, 502, 503, 504, 520, 522, 524)
+
+
 async def complete_chat_text(
     *,
     base_url: str,
@@ -183,7 +186,9 @@ async def complete_chat_text(
     timeout_seconds: int = 18,
     usage_out: dict[str, Any] | None = None,
 ) -> str:
-    """Fast non-streaming helper (memory compaction, gap extraction, quick checks)."""
+    """Non-streaming chat helper with transient 429/5xx retries & backoff."""
+    import asyncio
+
     endpoint = _chat_endpoint(base_url)
     headers = _build_headers(api_key, provider_type)
     payload: dict[str, Any] = {
@@ -194,21 +199,36 @@ async def complete_chat_text(
         "stream": False,
         "reasoning_effort": "none",
     }
-    async with httpx.AsyncClient(timeout=httpx.Timeout(timeout_seconds, connect=8.0)) as client:
-        for attempt in range(2):
-            resp = await client.post(endpoint, headers=headers, json=payload)
+    max_attempts = 4
+    last_err: Exception | None = None
+    async with httpx.AsyncClient(timeout=httpx.Timeout(timeout_seconds, connect=10.0)) as client:
+        for attempt in range(max_attempts):
+            try:
+                resp = await client.post(endpoint, headers=headers, json=payload)
+            except (httpx.TransportError, httpx.TimeoutException) as exc:
+                last_err = AIProviderError(f"Connection error: {exc}")
+                if attempt < max_attempts - 1:
+                    await asyncio.sleep(1.5 * (attempt + 1))
+                    continue
+                raise last_err from exc
+
             if resp.status_code >= 400:
                 detail = resp.text[:300]
                 low = detail.lower()
                 if (
-                    attempt == 0
+                    attempt < max_attempts - 1
                     and resp.status_code in (400, 422)
                     and "reasoning_effort" in payload
                     and any(t in low for t in ("reasoning", "unknown", "unrecognized", "extra"))
                 ):
                     payload.pop("reasoning_effort", None)
                     continue
-                raise AIProviderError(f"HTTP {resp.status_code}: {detail}")
+                last_err = AIProviderError(f"HTTP {resp.status_code}: {detail}")
+                if resp.status_code in _TRANSIENT_CHAT_STATUSES and attempt < max_attempts - 1:
+                    await asyncio.sleep(1.5 * (attempt + 1))
+                    continue
+                raise last_err
+
             data = resp.json()
             if usage_out is not None and isinstance(data.get("usage"), dict):
                 usage_out.update(data["usage"])
@@ -220,6 +240,8 @@ async def complete_chat_text(
             if isinstance(raw, list):
                 return " ".join(str(p.get("text", "")) for p in raw if isinstance(p, dict)).strip()
             return str(raw or "").strip()
+    if last_err is not None:
+        raise last_err
     return ""
 
 

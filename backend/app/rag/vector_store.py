@@ -180,17 +180,192 @@ class QdrantLocalAdapter:
         flt = Filter(must=[FieldCondition(key=field_name, match=MatchValue(value=field_value))])
         with self._lock:
             for col in list(self._client.get_collections().collections):
-                if not col.name.startswith("scoreos_chunks_d"):
+                if col.name.startswith("scoreos_chunks_d"):
+                    try:
+                        self._client.set_payload(
+                            collection_name=col.name,
+                            payload={field_name: None},
+                            points=flt,
+                            wait=True,
+                        )
+                    except Exception as exc:
+                        logger.debug("Qdrant clear_filter_field skipped in %s: %s", col.name, exc)
+
+    # ---- Dedicated PYQ question embedding collection (isolated from notes chunks!) ----
+
+    def _pyq_collection_name(self, dimension: int) -> str:
+        return f"scoreos_pyq_d{dimension}"
+
+    def _ensure_pyq_collection(self, dimension: int) -> str:
+        from qdrant_client.models import Distance, VectorParams
+
+        name = self._pyq_collection_name(dimension)
+        existing = {c.name for c in self._client.get_collections().collections}
+        if name not in existing:
+            self._client.create_collection(
+                collection_name=name,
+                vectors_config=VectorParams(size=dimension, distance=Distance.COSINE),
+            )
+        return name
+
+    def upsert_pyq_points(self, *, dimension: int, points: list[dict[str, Any]]) -> int:
+        if not points:
+            return 0
+        if not self._available:
+            self.initialize()
+        if not self._available or self._client is None:
+            return 0
+        from qdrant_client.models import PointStruct
+
+        with self._lock:
+            col = self._ensure_pyq_collection(dimension)
+            structs = [
+                PointStruct(id=str(pt["id"]), vector=pt["vector"], payload=pt["payload"])
+                for pt in points
+            ]
+            self._client.upsert(collection_name=col, points=structs, wait=True)
+            return len(structs)
+
+    def delete_paper_pyq_points(self, paper_id: str) -> None:
+        if not self._available or self._client is None:
+            return
+        from qdrant_client.models import FieldCondition, Filter, FilterSelector, MatchValue
+
+        flt = Filter(must=[FieldCondition(key="paper_id", match=MatchValue(value=paper_id))])
+        with self._lock:
+            for col in list(self._client.get_collections().collections):
+                if col.name.startswith("scoreos_pyq_d"):
+                    try:
+                        self._client.delete(
+                            collection_name=col.name,
+                            points_selector=FilterSelector(filter=flt),
+                            wait=True,
+                        )
+                    except Exception as exc:
+                        logger.debug("Qdrant PYQ paper delete skipped in %s: %s", col.name, exc)
+
+    def delete_pyq_point(self, question_id: str) -> None:
+        if not self._available or self._client is None:
+            return
+        from qdrant_client.models import PointIdsList
+
+        with self._lock:
+            for col in list(self._client.get_collections().collections):
+                if col.name.startswith("scoreos_pyq_d"):
+                    try:
+                        self._client.delete(
+                            collection_name=col.name,
+                            points_selector=PointIdsList(points=[str(question_id)]),
+                            wait=True,
+                        )
+                    except Exception as exc:
+                        logger.debug("Qdrant PYQ point delete skipped in %s: %s", col.name, exc)
+
+    def reset_pyq_collections(self) -> None:
+        if not self._available or self._client is None:
+            return
+        with self._lock:
+            for col in list(self._client.get_collections().collections):
+                if col.name.startswith("scoreos_pyq_d"):
+                    try:
+                        self._client.delete_collection(col.name)
+                    except Exception as exc:
+                        logger.debug("Qdrant PYQ collection delete skipped for %s: %s", col.name, exc)
+
+    def fetch_subject_pyq_vectors(
+        self,
+        *,
+        subject_id: str,
+        embedding_model: str | None = None,
+    ) -> tuple[dict[str, list[float]], str | None]:
+        """Fetches stored PYQ vectors for a subject from Qdrant (no re-embedding needed)."""
+        if not self._available:
+            self.initialize()
+        if not self._available or self._client is None:
+            return {}, embedding_model
+        from qdrant_client.models import FieldCondition, Filter, MatchValue
+
+        must: list[Any] = [FieldCondition(key="subject_id", match=MatchValue(value=subject_id))]
+        if embedding_model:
+            must.append(FieldCondition(key="embedding_model", match=MatchValue(value=embedding_model)))
+        qf = Filter(must=must)
+
+        vec_map: dict[str, list[float]] = {}
+        found_model = embedding_model
+        with self._lock:
+            for col in list(self._client.get_collections().collections):
+                if not col.name.startswith("scoreos_pyq_d"):
                     continue
-                try:
-                    self._client.set_payload(
+                offset = None
+                while True:
+                    points, next_offset = self._client.scroll(
                         collection_name=col.name,
-                        payload={field_name: None},
-                        points=flt,
-                        wait=True,
+                        scroll_filter=qf,
+                        limit=256,
+                        offset=offset,
+                        with_payload=True,
+                        with_vectors=True,
                     )
-                except Exception as exc:
-                    logger.debug("Qdrant clear_filter_field skipped in %s: %s", col.name, exc)
+                    for pt in points or []:
+                        vec = pt.vector
+                        if isinstance(vec, list) and vec:
+                            vec_map[str(pt.id)] = [float(x) for x in vec]
+                            if not found_model and isinstance(pt.payload, dict):
+                                pm = pt.payload.get("embedding_model")
+                                if pm:
+                                    found_model = str(pm)
+                    if next_offset is None:
+                        break
+                    offset = next_offset
+        return vec_map, found_model
+
+    def search_pyq(
+        self,
+        *,
+        query_vector: list[float],
+        limit: int = 5,
+        subject_id: str | None = None,
+        unit_id: str | None = None,
+        embedding_model: str | None = None,
+    ) -> list[dict[str, Any]]:
+        if not self._available or self._client is None or not query_vector:
+            return []
+        from qdrant_client.models import FieldCondition, Filter, MatchValue
+
+        col_name = self._pyq_collection_name(len(query_vector))
+        with self._lock:
+            existing = {c.name for c in self._client.get_collections().collections}
+            if col_name not in existing:
+                return []
+            must: list[Any] = []
+            if subject_id:
+                must.append(FieldCondition(key="subject_id", match=MatchValue(value=subject_id)))
+            if unit_id:
+                must.append(FieldCondition(key="unit_id", match=MatchValue(value=unit_id)))
+            if embedding_model:
+                must.append(FieldCondition(key="embedding_model", match=MatchValue(value=embedding_model)))
+            qf = Filter(must=must) if must else None
+            if hasattr(self._client, "query_points"):
+                resp = self._client.query_points(
+                    collection_name=col_name,
+                    query=query_vector,
+                    query_filter=qf,
+                    limit=limit,
+                    with_payload=True,
+                )
+                hits = resp.points or []
+            else:
+                hits = self._client.search(
+                    collection_name=col_name,
+                    query_vector=query_vector,
+                    query_filter=qf,
+                    limit=limit,
+                    with_payload=True,
+                )
+            return [
+                {"question_id": str(hit.id), "score": float(hit.score), "payload": dict(hit.payload or {})}
+                for hit in hits
+            ]
 
     def search(
         self,

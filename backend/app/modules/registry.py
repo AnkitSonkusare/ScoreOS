@@ -191,6 +191,10 @@ def build_default_registry() -> ModuleRegistry:
             description="Extract previous-year question papers, detect repeated questions, map marks weightage, and analyze exam patterns.",
             category="intelligence",
             phase=3,
+            is_core=False,
+            is_implemented=True,
+            default_enabled=True,
+            nav_entry=NavEntry(label="PYQ Intelligence", path="/modules/pyq-intelligence", icon="FileQuestion", group="modules", order=65),
             dependencies=["document_library", "academic_workspace"],
             routes=["/modules/pyq-intelligence"],
             capabilities=["question_extraction", "repeat_detection", "weightage_analytics", "question_bank"],
@@ -274,16 +278,6 @@ def build_default_registry() -> ModuleRegistry:
             dependencies=["academic_workspace", "document_library"],
             routes=["/modules/knowledge-graph"],
             capabilities=["prerequisite_links", "cross_subject_graph", "gap_detection"],
-        ),
-        ModuleManifest(
-            id="pdf_studio",
-            name="PDF Studio",
-            description="Structured long-form PDF production engine for notes, formula books, mock papers, and validated revision guides.",
-            category="productivity",
-            phase=7,
-            dependencies=["document_library", "local_rag_chat"],
-            routes=["/modules/pdf-studio"],
-            capabilities=["chapter_pipeline", "latex_rendering", "layout_validation", "cover_themes"],
         ),
     ]
     for mod in planned_modules:

@@ -897,7 +897,7 @@ def _classify_study_intent(user_text: str) -> str | None:
 
 
 def _extract_numbered_option(assistant_text: str, choice_num: int) -> str | None:
-    """Matches e.g. user replying '1' to an assistant list containing '1. Qubit & State Vectors'."""
+    """Matches e.g. user replying '1' to an assistant list containing '1. Core Definitions & Principles'."""
     import re
 
     pattern = re.compile(rf"^\s*(?:[-*]\s*)?\*?\*?{choice_num}[.):]\*?\*?\s+(.+)$", re.MULTILINE)
@@ -1871,6 +1871,25 @@ async def stream_conversation_turn(
         conversation=conv,
     )
 
+    # Pull matching PYQ question embeddings into AI Chat ONLY when pyq_intelligence module is active
+    pyq_context_text = ""
+    pyq_hits_meta: list[dict[str, Any]] = []
+    try:
+        from app.services.pyq_service import retrieve_pyq_context_for_chat
+
+        pyq_context_text, pyq_hits_meta = await retrieve_pyq_context_for_chat(
+            db,
+            vector_store=vector_store,
+            secret_store=secret_store,
+            query=retrieval_query,
+            subject_id=scope_subject_id,
+            unit_id=scope_unit_id,
+            top_k=3,
+            fastembed_cache_dir=cache_dir,
+        )
+    except Exception as exc:
+        logger.debug("PYQ chat context skipped: %s", exc)
+
     system_prompt = build_system_prompt(
         base_prompt=general.base_system_prompt,
         profile=profile,
@@ -1879,11 +1898,12 @@ async def stream_conversation_turn(
         unit_title=unit_title,
         topic_title=topic_title,
         has_context=bool(assembled.selected_chunks),
-        insufficient_context=(assembled.insufficient_context and not saved_attachments),
+        insufficient_context=(assembled.insufficient_context and not saved_attachments and not pyq_context_text),
         allow_general_knowledge=allow_general_knowledge,
         conversation_summary=memory_summary,
         mentioned_labels=mentioned_labels or None,
         used_supporting_materials=used_supporting_materials,
+        has_pyq_context=bool(pyq_context_text),
     )
 
     llm_messages: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}]
@@ -1901,6 +1921,10 @@ async def stream_conversation_turn(
     if assembled.formatted_context:
         user_parts_text.append(
             f"<retrieved_context>\n{assembled.formatted_context}\n</retrieved_context>\n"
+        )
+    if pyq_context_text:
+        user_parts_text.append(
+            f"<retrieved_pyqs>\n{pyq_context_text}\n</retrieved_pyqs>\n"
         )
     for att in saved_attachments:
         if att.extracted_text:

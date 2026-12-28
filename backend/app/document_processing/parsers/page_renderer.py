@@ -249,12 +249,18 @@ def render_page_content_to_png(
             logger.debug("Embedded image paste skipped (%s): %s", emb_path.name, exc)
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    img.save(out_path, format="PNG")
+    if out_path.suffix.lower() in (".jpg", ".jpeg"):
+        img.save(out_path, format="JPEG", quality=82)
+    else:
+        img.save(out_path, format="PNG")
     saved_preview: Path | None = None
     if preview_path is not None:
         preview_img = img.copy()
         preview_img.thumbnail((920, 1280))
-        preview_img.save(preview_path, format="PNG")
+        if preview_path.suffix.lower() in (".jpg", ".jpeg"):
+            preview_img.save(preview_path, format="JPEG", quality=78)
+        else:
+            preview_img.save(preview_path, format="PNG")
         saved_preview = preview_path
     return out_path, saved_preview
 
@@ -287,7 +293,7 @@ def run_vision_on_page_images(
     on_progress: Any = None,
     total_pages: int = 0,
     cancel_event: Any = None,
-    vision_max_workers: int = 3,
+    vision_max_workers: int = 6,
     fallback_texts: dict[int, str] | None = None,
     fallback_method: str = "pdf_text",
 ) -> tuple[bool, str | None]:

@@ -21,7 +21,7 @@ def parse_document(
     on_progress: Any = None,
     vision_fn: Any = None,
     cancel_event: Any = None,
-    vision_max_workers: int = 3,
+    vision_max_workers: int = 6,
 ) -> ParsedDocument:
     ext = file_ext.lower().lstrip(".")
     if ext == "pdf":

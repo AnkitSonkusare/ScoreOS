@@ -25,6 +25,9 @@ const ChatPage = lazy(() =>
 const ModulesPage = lazy(() =>
   import("@/modules/modules-manager/ModulesPage").then((m) => ({ default: m.ModulesPage }))
 );
+const PyqModulePage = lazy(() =>
+  import("@/modules/pyq/PyqModulePage").then((m) => ({ default: m.PyqModulePage }))
+);
 const SettingsPage = lazy(() =>
   import("@/modules/settings/SettingsPage").then((m) => ({ default: m.SettingsPage }))
 );
@@ -66,6 +69,7 @@ export default function App() {
                 <Route path="/chat" element={<ChatPage />} />
                 <Route path="/chat/:conversationId" element={<ChatPage />} />
                 <Route path="/modules" element={<ModulesPage />} />
+                <Route path="/modules/pyq-intelligence" element={<PyqModulePage />} />
                 <Route path="/settings" element={<SettingsPage />} />
                 <Route path="*" element={<Navigate to="/" replace />} />
               </Route>

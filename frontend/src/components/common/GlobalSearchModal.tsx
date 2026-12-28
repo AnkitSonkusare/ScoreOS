@@ -23,6 +23,7 @@ import {
   X,
   Zap,
 } from "lucide-react";
+import { AcademicMarkdown } from "@/components/common/AcademicMarkdown";
 import { api } from "@/services/apiClient";
 import type { QuickSearchItem, QuickSearchResponse } from "@/types/api";
 import { useAppStore } from "@/stores/useAppStore";
@@ -275,7 +276,11 @@ export function GlobalSearchModal() {
                                 </p>
                                 {item.subtitle && (
                                   <p className="truncate text-[11px] text-[var(--text-tertiary)]">
-                                    {item.subtitle}
+                                    {item.type === "content" || item.type === "message" ? (
+                                      <AcademicMarkdown inline content={item.subtitle} />
+                                    ) : (
+                                      item.subtitle
+                                    )}
                                   </p>
                                 )}
                               </div>

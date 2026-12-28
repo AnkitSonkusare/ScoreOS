@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { FileTypeIcon, ProcessingStatusBadge, TopicStatusBadge } from "@/components/common/StatusIndicators";
 import { ImportSyllabusModal } from "@/components/workspace/ImportSyllabusModal";
+import { PyqIntelligenceView } from "@/modules/pyq/PyqIntelligenceView";
 import { Button } from "@/components/ui/Button";
 import { Input, Label, Select, Textarea } from "@/components/ui/FormControls";
 import { ConfirmDialog, Modal } from "@/components/ui/Overlay";
@@ -36,7 +37,7 @@ import type {
 } from "@/types/api";
 import { formatBytes, formatRelativeDate, formatShortDate, SUBJECT_COLOR_VARS } from "@/utils/format";
 
-type TabId = "overview" | "syllabus" | "resources" | "topics" | "chats" | "activity";
+type TabId = "overview" | "syllabus" | "resources" | "topics" | "pyqs" | "chats" | "activity";
 
 const STATUS_CYCLE: TopicStatus[] = ["not_started", "in_progress", "completed", "needs_revision"];
 
@@ -73,7 +74,7 @@ export function SubjectDetailPage() {
 
   useEffect(() => {
     const t = searchParams.get("tab") as TabId | null;
-    if (t && ["overview", "syllabus", "resources", "topics", "chats", "activity"].includes(t)) setTab(t);
+    if (t && ["overview", "syllabus", "resources", "topics", "pyqs", "chats", "activity"].includes(t)) setTab(t);
   }, [searchParams]);
 
   const touchedRef = useRef<string | null>(null);
@@ -254,6 +255,7 @@ export function SubjectDetailPage() {
     { id: "syllabus", label: "Syllabus", count: subject.unit_count },
     { id: "resources", label: "Resources", count: docs.length },
     { id: "topics", label: "Topics", count: allTopics.length },
+    { id: "pyqs", label: "PYQs" },
     { id: "chats", label: "Study Chats", count: subjectChats.length },
     { id: "activity", label: "Activity" },
   ];
@@ -842,6 +844,8 @@ export function SubjectDetailPage() {
           </div>
         </div>
       )}
+
+      {tab === "pyqs" && <PyqIntelligenceView subjectId={subject.id} />}
 
       {tab === "activity" && (
         <div className="surface-panel rounded-[var(--radius-md)] p-5 space-y-2.5 text-[12.5px] text-[var(--text-secondary)]">

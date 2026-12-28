@@ -17,6 +17,7 @@ def build_system_prompt(
     conversation_summary: str | None = None,
     mentioned_labels: list[str] | None = None,
     used_supporting_materials: bool = False,
+    has_pyq_context: bool = False,
 ) -> str:
     """Compact high-signal system prompt preserving 100% of grounding, citation, math, and adaptive rules."""
     lines = [base_prompt.strip()]
@@ -64,6 +65,10 @@ def build_system_prompt(
         )
     else:
         rules.append("- Prefer `<retrieved_context>`; distinguish note-backed facts from general clarification.")
+    if has_pyq_context:
+        rules.append(
+            "- When `<retrieved_pyqs>` is present, mention relevant past exam appearances briefly (e.g. year/marks/repeats)."
+        )
     lines.append("\n" + "\n".join(rules))
 
     return "\n".join(lines)

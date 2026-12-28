@@ -156,9 +156,61 @@ const BACKUP_FLOW: FlowNodeSpec[] = [
   },
 ];
 
+const PYQ_FLOW: FlowNodeSpec[] = [
+  {
+    key: "source",
+    num: "01",
+    label: "Source",
+    shortDesc: "Library, file, or text",
+    techTag: "PYQ Input",
+    icon: Upload,
+  },
+  {
+    key: "read",
+    num: "02",
+    label: "Read Pages",
+    shortDesc: "Reuse notes or Vision",
+    techTag: "0× / Vision",
+    icon: FileText,
+  },
+  {
+    key: "extract",
+    num: "03",
+    label: "Extract",
+    shortDesc: "Split Qs, parts & marks",
+    techTag: "Table / AI",
+    icon: Sparkles,
+  },
+  {
+    key: "audit",
+    num: "04",
+    label: "Audit",
+    shortDesc: "Check marks & orphans",
+    techTag: "Rule Engine",
+    icon: ShieldCheck,
+  },
+  {
+    key: "embed",
+    num: "05",
+    label: "Embed",
+    shortDesc: "Local PYQ vectors",
+    techTag: "FastEmbed",
+    icon: Database,
+  },
+  {
+    key: "cluster",
+    num: "06",
+    label: "Cluster",
+    shortDesc: "Cross-paper repeats",
+    techTag: "No 1-paper",
+    icon: CheckCircle2,
+  },
+];
+
 function getFlow(task: ActiveBackendTask): FlowNodeSpec[] {
   if (task.kind === "chat") return CHAT_FLOW;
   if (task.kind === "backup") return BACKUP_FLOW;
+  if (task.kind === "pyq") return PYQ_FLOW;
   return DOC_FLOW;
 }
 
@@ -243,6 +295,8 @@ export function BackendActivityCenter() {
       ? String(activeTask.techMeta?.model || activeTask.techMeta?.mode || "Hybrid FTS5 + Qdrant")
       : activeTask.kind === "backup"
       ? "Local ZIP (keys omitted)"
+      : activeTask.kind === "pyq"
+      ? String(activeTask.techMeta?.engine || "Local Parser · FastEmbed")
       : String(activeTask.techMeta?.engine || "Vision AI · FTS5 · Qdrant");
 
   const scopeOrSizeLabel = activeTask.bytesTotal

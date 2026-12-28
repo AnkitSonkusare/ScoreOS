@@ -28,9 +28,102 @@ from app.ai.providers.openai_compat import _build_headers, normalize_base_url
 logger = logging.getLogger(__name__)
 
 _CACHE_LOCK = threading.Lock()
-_CACHE_TTL_DEFINITE_S = 900.0   # 15 minutes for confirmed True/False
-_CACHE_TTL_UNKNOWN_S = 30.0     # 30 seconds for transient/unknown
+_CACHE_TTL_DEFINITE_S = 86400.0  # 24 hours (also persisted in SQLite app_settings)
+_CACHE_TTL_UNKNOWN_S = 30.0      # 30 seconds for transient/unknown
 _CAP_CACHE: dict[tuple[str, str], tuple[float, ImageCapabilityResult]] = {}
+_PERSIST_SETTING_KEY = "vision_capability_cache"
+
+
+def _load_persisted_entry(key: tuple[str, str]) -> ImageCapabilityResult | None:
+    try:
+        import json as _json
+
+        from app.database.session import get_session_factory
+        from app.models.system import AppSetting
+
+        with get_session_factory()() as db:
+            row = db.query(AppSetting).filter(AppSetting.key == _PERSIST_SETTING_KEY).first()
+            if not row or not row.value_json:
+                return None
+            data = _json.loads(row.value_json)
+            if not isinstance(data, dict):
+                return None
+            entry = data.get(f"{key[0]}||{key[1]}")
+            if not isinstance(entry, dict) or entry.get("capable") not in (True, False):
+                return None
+            if float(entry.get("expires_at") or 0) <= time.time():
+                return None
+            return ImageCapabilityResult(
+                capable=bool(entry["capable"]),
+                source=str(entry.get("source") or "persisted"),
+                reason=str(entry.get("reason") or "Cached image capability verdict"),
+            )
+    except Exception:
+        return None
+
+
+def _persist_entry(key: tuple[str, str], res: ImageCapabilityResult) -> None:
+    if res.capable is None:
+        return
+    try:
+        import json as _json
+
+        from app.database.session import get_session_factory
+        from app.models.system import AppSetting
+
+        with get_session_factory()() as db:
+            row = db.query(AppSetting).filter(AppSetting.key == _PERSIST_SETTING_KEY).first()
+            data = {}
+            if row and row.value_json:
+                loaded = _json.loads(row.value_json)
+                if isinstance(loaded, dict):
+                    data = loaded
+            data[f"{key[0]}||{key[1]}"] = {
+                "capable": bool(res.capable),
+                "source": res.source,
+                "reason": res.reason,
+                "expires_at": time.time() + _CACHE_TTL_DEFINITE_S,
+            }
+            payload = _json.dumps(data)
+            if row:
+                row.value_json = payload
+            else:
+                db.add(AppSetting(key=_PERSIST_SETTING_KEY, value_json=payload))
+            db.commit()
+    except Exception:
+        pass
+
+
+def _clear_persisted_entries(norm_url: str | None = None, norm_model: str | None = None) -> None:
+    try:
+        import json as _json
+
+        from app.database.session import get_session_factory
+        from app.models.system import AppSetting
+
+        with get_session_factory()() as db:
+            row = db.query(AppSetting).filter(AppSetting.key == _PERSIST_SETTING_KEY).first()
+            if not row or not row.value_json:
+                return
+            if norm_url is None and norm_model is None:
+                row.value_json = "{}"
+                db.commit()
+                return
+            data = _json.loads(row.value_json)
+            if not isinstance(data, dict):
+                return
+            kept = {}
+            for k, v in data.items():
+                parts = k.split("||", 1)
+                if len(parts) != 2:
+                    continue
+                if (norm_url is None or parts[0] == norm_url) and (norm_model is None or parts[1] == norm_model):
+                    continue
+                kept[k] = v
+            row.value_json = _json.dumps(kept)
+            db.commit()
+    except Exception:
+        pass
 
 _VISION_FAMILIES = (
     "clip",
@@ -105,19 +198,20 @@ def invalidate_image_capability_cache(
     base_url: str | None = None,
     model: str | None = None,
 ) -> None:
+    norm_url = normalize_base_url(base_url or "").lower() if base_url else None
+    norm_model = (model or "").strip().lower() if model else None
     with _CACHE_LOCK:
         if base_url is None and model is None:
             _CAP_CACHE.clear()
-            return
-        norm_url = normalize_base_url(base_url or "").lower() if base_url else None
-        norm_model = (model or "").strip().lower() if model else None
-        to_remove = [
-            k
-            for k in _CAP_CACHE
-            if (norm_url is None or k[0] == norm_url) and (norm_model is None or k[1] == norm_model)
-        ]
-        for k in to_remove:
-            _CAP_CACHE.pop(k, None)
+        else:
+            to_remove = [
+                k
+                for k in _CAP_CACHE
+                if (norm_url is None or k[0] == norm_url) and (norm_model is None or k[1] == norm_model)
+            ]
+            for k in to_remove:
+                _CAP_CACHE.pop(k, None)
+    _clear_persisted_entries(norm_url, norm_model)
 
 
 def mark_model_image_capability(
@@ -129,14 +223,19 @@ def mark_model_image_capability(
     source: str = "runtime",
 ) -> None:
     res = ImageCapabilityResult(capable=capable, source=source, reason=reason)
+    key = _cache_key(base_url, model)
     with _CACHE_LOCK:
-        _CAP_CACHE[_cache_key(base_url, model)] = (time.monotonic() + _CACHE_TTL_DEFINITE_S, res)
+        _CAP_CACHE[key] = (time.monotonic() + _CACHE_TTL_DEFINITE_S, res)
+    _persist_entry(key, res)
 
 
 def _store_cache(base_url: str, model: str, res: ImageCapabilityResult) -> ImageCapabilityResult:
     ttl = _CACHE_TTL_DEFINITE_S if res.capable is not None else _CACHE_TTL_UNKNOWN_S
+    key = _cache_key(base_url, model)
     with _CACHE_LOCK:
-        _CAP_CACHE[_cache_key(base_url, model)] = (time.monotonic() + ttl, res)
+        _CAP_CACHE[key] = (time.monotonic() + ttl, res)
+    if res.capable is not None:
+        _persist_entry(key, res)
     return res
 
 
@@ -526,6 +625,11 @@ def check_model_image_capability(
             cached = _CAP_CACHE.get(key)
             if cached and cached[0] > time.monotonic():
                 return cached[1]
+        persisted = _load_persisted_entry(key)
+        if persisted is not None:
+            with _CACHE_LOCK:
+                _CAP_CACHE[key] = (time.monotonic() + _CACHE_TTL_DEFINITE_S, persisted)
+            return persisted
 
     # 1. Ollama authoritative local inspection (zero inference cost)
     if _is_ollama_endpoint(base_url, provider_type):

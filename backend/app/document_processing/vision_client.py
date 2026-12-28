@@ -6,6 +6,7 @@ automatically to embedded text extraction for PDF/Office/spreadsheet files.
 from __future__ import annotations
 
 import base64
+import contextlib
 import io
 import json as _json
 import logging
@@ -41,20 +42,35 @@ class VisionPageResult:
 
 
 _TRANSCRIPTION_PROMPT = (
-    "You are reading an academic document or notebook page.\n"
-    "Produce a complete, faithful Markdown interpretation of EVERYTHING on this page:\n"
-    "- Transcribe all visible printed or handwritten text, headings, definitions, numbered lists, and examples accurately.\n"
-    "- Write every mathematical equation or expression cleanly using LaTeX ($...$ inline, $$...$$ display).\n"
-    "- Convert tables into clean Markdown tables.\n"
-    "- For any diagram, chart, graph, flowchart, circuit, or figure, write a clear structured interpretation "
-    "(labels, axes, arrows, relationships, and key takeaways) under a **Figure / Diagram:** block.\n"
-    "- Do NOT use `&nbsp;`, HTML entities, or repeated spaces for visual alignment; use standard Markdown spacing only.\n"
-    "- Output clean Markdown only (no conversational intro or outro).\n"
-    "- Do NOT invent facts not visible on the page; if something is illegible, mark it [illegible]."
+    "You are reading an academic document, notebook, or exam question paper page.\n"
+    "Produce a complete, faithful Markdown interpretation of EVERYTHING printed or written on this page:\n"
+    "- Transcribe all visible headers (institution, course/subject, exam type like Mid-Sem/End-Sem, date/session, "
+    "time allowed, max/total marks, choice rules such as 'Solve Any Three' or 'OR'), instructions, headings, "
+    "definitions, numbered questions, sub-parts (a), (b), (i), (ii), and examples verbatim.\n"
+    "- Preserve EVERY question number, sub-part label, and mark value exactly as shown (e.g. `[5]`, `(2+3)`, "
+    "`5(CO1/L2)`, or table `Marks` column). NEVER repeat a parent question's total mark onto each sub-part.\n"
+    "- Write every mathematical equation, logic/operator symbol, or expression cleanly using LaTeX "
+    "($...$ inline, $$...$$ display). Do NOT write escaped `\\*` inside bold text; use LaTeX `\\cdot` or `\\times`.\n"
+    "- Convert tables (including question-paper tables) into clean Markdown tables without `&nbsp;` or HTML entities.\n"
+    "- Keep faint handwritten margin notes tagged `*(handwritten note: ...)*` so they stay separate from printed questions.\n"
+    "- ONLY write a **Figure / Diagram:** block if an actual graphic, plot, graph, chart, diagram, chemical structure, map, circuit, or figure is visually drawn "
+    "on this page — describe its labels, axes, arrows, and key takeaways. NEVER invent a diagram just because the text asks for one.\n"
+    "- Output clean Markdown only (no conversational intro or outro). Mark illegible text as [illegible]."
 )
 
 
-def _encode_resized_jpeg(image_path: Path, max_dim: int = 1280, quality: int = 82) -> str:
+def _encode_image_for_vision(image_path: Path, max_dim: int = 1280, quality: int = 82) -> tuple[str, str]:
+    """Returns ``(mime_type, base64_data)`` — skips re-encoding pre-sized JPEGs."""
+    suffix = image_path.suffix.lower()
+    if suffix in (".jpg", ".jpeg"):
+        raw = image_path.read_bytes()
+        try:
+            with Image.open(io.BytesIO(raw)) as img:
+                w, h = img.size
+            if max(w, h) <= max_dim:
+                return "image/jpeg", base64.b64encode(raw).decode("ascii")
+        except Exception:
+            pass
     with Image.open(image_path) as img:
         rgb = img.convert("RGB")
         w, h = rgb.size
@@ -62,8 +78,8 @@ def _encode_resized_jpeg(image_path: Path, max_dim: int = 1280, quality: int = 8
             scale = max_dim / max(w, h)
             rgb = rgb.resize((max(1, int(w * scale)), max(1, int(h * scale))), Image.Resampling.LANCZOS)
         buf = io.BytesIO()
-        rgb.save(buf, format="JPEG", quality=quality, optimize=True)
-        return base64.b64encode(buf.getvalue()).decode("ascii")
+        rgb.save(buf, format="JPEG", quality=quality, optimize=False)
+        return "image/jpeg", base64.b64encode(buf.getvalue()).decode("ascii")
 
 
 def _ollama_chat_endpoint(base_url: str) -> str:
@@ -249,6 +265,7 @@ def transcribe_page_with_vision(
     timeout_seconds: int = 300,
     provider_type: str | None = None,
     cancel_event: object = None,
+    http_client: httpx.Client | None = None,
 ) -> VisionPageResult:
     """Reads a page image with Vision AI without an artificial output token cap."""
     headers = {"Content-Type": "application/json"}
@@ -256,7 +273,7 @@ def transcribe_page_with_vision(
         headers["Authorization"] = f"Bearer {api_key}"
 
     try:
-        b64 = _encode_resized_jpeg(image_path)
+        mime_type, b64 = _encode_image_for_vision(image_path)
     except Exception as exc:
         return VisionPageResult(
             text="",
@@ -299,7 +316,7 @@ def transcribe_page_with_vision(
                         {"type": "text", "text": _TRANSCRIPTION_PROMPT},
                         {
                             "type": "image_url",
-                            "image_url": {"url": f"data:image/jpeg;base64,{b64}"},
+                            "image_url": {"url": f"data:{mime_type};base64,{b64}"},
                         },
                     ],
                 }
@@ -313,7 +330,9 @@ def transcribe_page_with_vision(
     max_attempts = 4 if use_stream else 3
     last_warning: str | None = None
 
-    with httpx.Client(timeout=client_timeout) as client:
+    owns_client = http_client is None
+    cm = contextlib.nullcontext(http_client) if http_client is not None else httpx.Client(timeout=client_timeout)
+    with cm as client:
         for attempt in range(1, max_attempts + 1):
             if cancel_event is not None and cancel_event.is_set():  # type: ignore[union-attr]
                 return VisionPageResult(text="", engine=f"vision:{model}", warning="Stopped by user")
@@ -321,7 +340,10 @@ def transcribe_page_with_vision(
                 break
             try:
                 if use_stream:
-                    with client.stream("POST", endpoint, headers=headers, json=payload) as resp:
+                    stream_kwargs: dict = {"headers": headers, "json": payload}
+                    if not owns_client:
+                        stream_kwargs["timeout"] = client_timeout
+                    with client.stream("POST", endpoint, **stream_kwargs) as resp:
                         if resp.status_code >= 400:
                             raw_err = resp.read().decode("utf-8", errors="replace")
                             low_err = raw_err.lower()
@@ -353,7 +375,7 @@ def transcribe_page_with_vision(
                                 and attempt < max_attempts
                                 and time.monotonic() + 2.0 < deadline
                             ):
-                                wait_s = min(1.5 * attempt, max(0.5, deadline - time.monotonic() - 1.0))
+                                wait_s = min(0.7 * attempt, max(0.3, deadline - time.monotonic() - 1.0))
                                 if _sleep_cancellable(wait_s, cancel_event):
                                     return VisionPageResult(text="", engine=f"vision:{model}", warning="Stopped by user")
                                 continue
@@ -390,7 +412,7 @@ def transcribe_page_with_vision(
                                 image_path.name,
                             )
                             payload["temperature"] = 0.1
-                            if _sleep_cancellable(0.8, cancel_event):
+                            if _sleep_cancellable(0.5, cancel_event):
                                 return VisionPageResult(text="", engine=f"vision:{model}", warning="Stopped by user")
                             continue
                         has_exact_v = bool(v_usage.get("input_tokens") or v_usage.get("output_tokens"))
@@ -403,7 +425,10 @@ def transcribe_page_with_vision(
                             tokens_estimated=not has_exact_v,
                         )
                 else:
-                    resp = client.post(endpoint, headers=headers, json=payload)
+                    post_kwargs: dict = {"headers": headers, "json": payload}
+                    if not owns_client:
+                        post_kwargs["timeout"] = client_timeout
+                    resp = client.post(endpoint, **post_kwargs)
                     if resp.status_code >= 400:
                         if (
                             resp.status_code in (400, 422)
@@ -425,7 +450,7 @@ def transcribe_page_with_vision(
                             )
                         last_warning = _format_http_error(resp.status_code, resp.text)
                         if resp.status_code in _TRANSIENT_HTTP_STATUSES and not use_ollama and attempt < max_attempts:
-                            if _sleep_cancellable(1.5 * attempt, cancel_event):
+                            if _sleep_cancellable(0.7 * attempt, cancel_event):
                                 return VisionPageResult(text="", engine=f"vision:{model}", warning="Stopped by user")
                             continue
                         return VisionPageResult(text="", engine=f"vision:{model}", warning=last_warning)
@@ -452,14 +477,14 @@ def transcribe_page_with_vision(
                 detail = str(exc).strip() or type(exc).__name__
                 last_warning = f"Vision AI connection dropped: {detail}"
                 if not use_ollama and attempt < max_attempts:
-                    if _sleep_cancellable(1.5 * attempt, cancel_event):
+                    if _sleep_cancellable(0.7 * attempt, cancel_event):
                         return VisionPageResult(text="", engine=f"vision:{model}", warning="Stopped by user")
                     continue
                 break
             except httpx.TimeoutException:
                 last_warning = f"Vision AI timed out after {timeout_seconds}s."
                 if not use_ollama and attempt < max_attempts and time.monotonic() + 2.0 < deadline:
-                    if _sleep_cancellable(1.5 * attempt, cancel_event):
+                    if _sleep_cancellable(0.7 * attempt, cancel_event):
                         return VisionPageResult(text="", engine=f"vision:{model}", warning="Stopped by user")
                     continue
                 break

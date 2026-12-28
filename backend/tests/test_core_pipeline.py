@@ -66,10 +66,10 @@ def test_full_academic_pipeline_and_persistence(isolated_data_dir: Path, tmp_pat
         modules = client.get("/api/v1/modules").json()
         module_ids = {m["id"] for m in modules}
         assert "pyq_intelligence" in module_ids
-        assert "pdf_studio" in module_ids
         # Cannot disable core or enable unimplemented module
         assert client.patch("/api/v1/modules/academic_workspace", json={"enabled": False}).status_code == 400
-        assert client.patch("/api/v1/modules/pyq_intelligence", json={"enabled": True}).status_code == 400
+        assert client.patch("/api/v1/modules/exam_simulator", json={"enabled": True}).status_code == 400
+        assert client.patch("/api/v1/modules/pyq_intelligence", json={"enabled": True}).status_code == 200
 
         # 2. Semester + Subject + Syllabus Unit & Topic
         sem = client.post(

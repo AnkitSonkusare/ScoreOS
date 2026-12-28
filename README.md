@@ -56,7 +56,7 @@ Most AI study tools upload all your files to someone else's cloud, lose track of
 - **Honest answers with citations** — AI answers cite exact page numbers with compact `[1]` pills and hover previews instead of inventing facts.
 - **Works with any AI provider** — Plug in free or paid API keys (OpenRouter, Gemini, Groq, NVIDIA NIM, OpenAI, Mistral, DeepSeek) or run 100% offline with Ollama / LM Studio.
 
-> **Version note:** This repository ships **Phase 0, Phase 1 & Phase 2** — Academic Workspace, Syllabus Import, Document Library, Local Hybrid RAG, AI Study Chat, **Adaptive AI Learning Agent** (inside AI Chat + Settings), **Usage & Tokens History** (under AI Providers), Settings, and Module Manager. Advanced Phase 3–7 modules appear honestly as **Planned** slots in the Module Manager (see [Roadmap](#-roadmap-planned-modules)).
+> **Version note:** This repository ships **Phase 0, Phase 1, Phase 2 & Phase 3** — Academic Workspace, Syllabus Import, Document Library, Local Hybrid RAG, AI Study Chat, **Adaptive AI Learning Agent**, **Usage & Tokens History**, **PYQ Exam Coach** (9-engine modular backend, 4 focused tabs: *Study Plan*, *Repeated Questions*, *Question Bank*, and *Papers & Fixes*, generalized optional-choice marks analyzer, single-paper support, optional claim-checked *1-Minute Game Plan*, and AI Chat PYQ retrieval), Settings, and Module Manager. Advanced Phase 4–6 modules appear honestly as **Planned** slots in the Module Manager (see [Roadmap](#-roadmap-planned-modules)).
 
 ---
 
@@ -369,7 +369,8 @@ flowchart LR
 | **Syllabus Import Engine** | [`syllabus_import_service.py`](./backend/app/services/syllabus_import_service.py) extracts uploaded files or pasted images/text, parses structured JSON with your Chat LLM (+ fallback provider), and drops gracefully to a deterministic regex parser when offline — always presenting an editable preview before committing to SQLite and syncing FTS5/Qdrant metadata. |
 | **Rolling Chat Memory, Token Diet & Failover** | Keeps the latest 4 messages verbatim (with head/tail trimming only when history exceeds ~1,300 tokens), compacts older turns locally at zero LLM cost, deduplicates near-identical retrieved chunks, uses compact `[1] File p.3` headers, tightens system directives, and packs context within `2200` tokens. If the primary provider fails before streaming starts, ScoreOS retries transparently on your configured fallback. |
 | **Adaptive AI Learning Agent (Phase 2)** | Continuously tracks English/Hinglish confusion cues, feedback chips, mode/language switches, regenerate clicks, and syllabus-gap hits locally; surfaces transparent **Suggest-then-Apply** cards after 3+ consistent signals; tracks per-subject overrides and `exam_date` urgency (`≤ 10` days); injects a compact adaptive block directly into AI Chat without separate classroom pages. |
-| **Local Usage & Tokens Telemetry** | Captures exact provider `usage` JSON (via `stream_options: {"include_usage": true}` with automatic fallback retry) across Chat, Vision, Embeddings, and Background Gap Extractor, honestly flagging character-based estimates (`~chars/4`). |
+| **PYQ Exam Coach (Phase 3)** | Reuses already-parsed Library PDFs (0× double Vision cost), supports `Ctrl+V` screenshot paste, extracts questions offline with regex (+ optional **Refine with AI**), handles internal-choice exam papers (`Solve any N`, `OR`, equal-mark pools + mandatory questions) generically, verifies papers side-by-side with scanned page previews (separate **Paper issues** & **Question issues** counts), runs a 9-engine deterministic backend (multi-topic mapping with manual lock, pure cross-paper duplicates, 3-way syllabus coverage, evolution warnings, pacing & mistake memory), works even on **1 paper**, offers an optional claim-checked **1-Minute Game Plan**, and connects every action directly to scoped AI Chat, Practice, or Library upload. |
+| **Local Usage & Tokens Telemetry** | Captures exact provider `usage` JSON (via `stream_options: {"include_usage": true}` with automatic fallback retry) across Chat, Vision, Embeddings, PYQ Import, and Background Gap Extractor, honestly flagging character-based estimates (`~chars/4`). |
 | **Secret Storage & Hygiene** | API keys are encrypted at rest with **Fernet** (`data/config/secret.key`, optional OS keyring), redacted from logs, excluded from ZIP backups, and never returned in plaintext to the frontend. |
 | **Accurate Progress Events** | Backend emits WebSocket `job.updated` events with monotonic parsed-page progress (`Parsed page N (done/total done)`) strictly after each page finishes parsing. |
 
@@ -378,7 +379,7 @@ flowchart LR
 ```text
 ScoreOS/
 ├── backend/
-│   ├── alembic/                      # SQLite schema migrations (0001–0009)
+│   ├── alembic/                      # SQLite schema migrations (0001–0010)
 │   ├── app/
 │   │   ├── ai/                       # OpenAI-compatible gateway, capability checker, prompts
 │   │   ├── api/v1/                   # FastAPI routers (academic, documents, search, chat, settings, modules)
@@ -444,7 +445,6 @@ ScoreOS uses a modular registry so future phases plug directly into the existing
 
 | Module | Phase | Description |
 | :--- | :---: | :--- |
-| **PYQ Intelligence** | Phase 3 | Extract previous-year papers, spot repeated questions, and map marks weightage |
 | **Exam Simulator** | Phase 4 | Timed mock exams built from syllabus units, PYQs, and marking schemes |
 | **Answer Evaluation** | Phase 5 | Rubric-based grading for typed and handwritten answers |
 | **Mistake Memory** | Phase 5 | Track conceptual errors, sign mistakes, and missing keywords with targeted drills |
@@ -453,7 +453,6 @@ ScoreOS uses a modular registry so future phases plug directly into the existing
 | **Smart Revision** | Phase 6 | Spaced-repetition flashcards, active recall, and formula sheets |
 | **Study Planner** | Phase 6 | Adaptive daily/weekly study schedules with backlog recovery |
 | **Knowledge Graph** | Phase 6 | Interactive concept graph linking prerequisites, topics, notes, and PYQs |
-| **PDF Studio** | Phase 7 | Long-form PDF note & study-guide generator with LaTeX and layout validation |
 
 ---
 

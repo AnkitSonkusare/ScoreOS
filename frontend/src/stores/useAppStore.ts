@@ -11,7 +11,7 @@ export interface ToastItem {
 
 export interface ActiveBackendTask {
   id: string;
-  kind: "upload" | "processing" | "chat" | "reindex" | "backup";
+  kind: "upload" | "processing" | "chat" | "reindex" | "backup" | "pyq";
   title: string;
   filename?: string;
   stageKey: string;
