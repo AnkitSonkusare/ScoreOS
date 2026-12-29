@@ -245,7 +245,7 @@ Collection naming: `scoreos_chunks_d{dimension}` (e.g., `scoreos_chunks_d1536`, 
 
 Stores general appearance, base system prompt, active workspace semester preference, and onboarding completion flag.
 
-### `learner_profile` (Prepared for Phase 2 Adaptive Engine)
+### `learner_profile` (Adaptive Learning Agent)
 - `id` PK (`default` singleton)
 - `display_name` (string, default `Student`)
 - `preferred_language` (string, default `English`)
@@ -254,7 +254,7 @@ Stores general appearance, base system prompt, active workspace semester prefere
 - `learning_pace` (`slow` | `balanced` | `fast`, default `balanced`)
 - `teaching_style` (`concise` | `detailed` | `step_by_step` | `socratic` | `examples_first`, default `step_by_step`)
 - `exam_orientation` (`conceptual` | `balanced` | `marks_focused`, default `balanced`)
-- `observed_patterns_json` (text/JSON, default `{}` — placeholder for Phase 2)
+- `observed_patterns_json` (text/JSON, default `{}`)
 - `updated_at`
 
 ### `module_states`

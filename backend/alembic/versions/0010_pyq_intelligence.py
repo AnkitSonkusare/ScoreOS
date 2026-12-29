@@ -112,8 +112,7 @@ def upgrade() -> None:
         op.create_index("ix_pyq_attempts_question_id", "pyq_attempts", ["question_id"])
         op.create_index("ix_pyq_attempts_attempted_at", "pyq_attempts", ["attempted_at"])
 
-    # Enable PYQ Intelligence by default for installs upgrading from Phase 0–2,
-    # where the unimplemented stub row was seeded as disabled (0).
+    # Enable PYQ Intelligence by default for existing installations.
     if "module_states" in tables:
         bind.execute(
             sa.text("UPDATE module_states SET enabled = 1 WHERE module_id = 'pyq_intelligence'")

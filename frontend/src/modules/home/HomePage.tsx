@@ -71,7 +71,7 @@ export function HomePage() {
   }
 
   const isEmpty = dash.subjects_count === 0 && dash.documents_count === 0;
-  const upcomingModules = modules.filter((m) => !m.is_implemented);
+  const activeModules = modules.filter((m) => m.is_core || m.enabled);
 
   const setupSteps = [
     {
@@ -295,12 +295,12 @@ export function HomePage() {
           })}
         </section>
 
-        {/* Detailed Overview: Core Capabilities (Phase 0 & 1) */}
+        {/* Detailed Overview: Core Capabilities */}
         <section className="space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2">
             <div>
               <p className="font-mono text-[10.5px] uppercase tracking-[0.08em] text-[var(--text-tertiary)]">
-                Academic Operating System · Base Edition
+                Local-First Academic Operating System
               </p>
               <h2 className="mt-1 font-editorial text-[32px] leading-[1.08] text-[var(--text-primary)]">
                 Everything built into your local desk.
@@ -403,7 +403,7 @@ export function HomePage() {
           </div>
         </section>
 
-        {/* Live Vault Snapshot & Module Roadmap */}
+        {/* Live Vault Snapshot & Active Modules */}
         <section className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
           <div className="lg:col-span-5 surface-panel rounded-[var(--radius-lg)] p-5 flex flex-col justify-between gap-4">
             <div className="space-y-3">
@@ -459,10 +459,10 @@ export function HomePage() {
               <div className="flex items-center justify-between gap-2">
                 <div>
                   <span className="font-mono text-[10.5px] font-medium uppercase tracking-[0.08em] text-[var(--text-tertiary)]">
-                    Modular Roadmap
+                    System Modules
                   </span>
                   <h3 className="mt-0.5 text-[14.5px] font-semibold text-[var(--text-primary)]">
-                    Upcoming ScoreOS Modules
+                    Active ScoreOS Modules
                   </h3>
                 </div>
                 <Link
@@ -473,27 +473,23 @@ export function HomePage() {
                 </Link>
               </div>
               <p className="text-[12px] text-[var(--text-secondary)]">
-                ScoreOS is architected so future assessment and analytics modules plug directly into the same local vault without rewriting your study library.
+                Every capability runs directly on your local SQLite vault with optional toggleable intelligence.
               </p>
 
               <div className="flex flex-wrap gap-2 pt-1">
-                {upcomingModules.length > 0 ? (
-                  upcomingModules.map((mod) => (
-                    <Badge key={mod.id} tone="neutral">
+                {activeModules.map((mod) => (
+                  <Link key={mod.id} to={mod.routes[0] || "/modules"}>
+                    <Badge tone={mod.is_core ? "success" : "accent"}>
                       {mod.name}
                     </Badge>
-                  ))
-                ) : (
-                  <p className="text-[12px] text-[var(--text-tertiary)]">
-                    View all core and planned modules inside the Module Registry.
-                  </p>
-                )}
+                  </Link>
+                ))}
               </div>
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-[var(--border-subtle)] text-[11.5px] text-[var(--text-tertiary)]">
-              <span>{modules.filter((m) => m.is_implemented).length} core module(s) active now</span>
-              <span>{upcomingModules.length} planned module slot(s) registered</span>
+              <span>{modules.filter((m) => m.is_core).length} core module(s) built in</span>
+              <span>{modules.filter((m) => !m.is_core).length} optional module(s) available</span>
             </div>
           </div>
         </section>

@@ -231,7 +231,7 @@ function CodeBlock({
   };
 
   return (
-    <div className="group relative my-3 overflow-hidden rounded-[12px] border border-white/10 bg-[#0d111a]">
+    <div className="group relative my-3 overflow-hidden rounded-[12px] border border-white/8 bg-[#111318]">
       <div className="flex items-center justify-between border-b border-white/8 bg-white/[0.03] px-3.5 py-1.5 text-[10.5px] font-mono text-[#9aa5b8]">
         <span>code</span>
         <button

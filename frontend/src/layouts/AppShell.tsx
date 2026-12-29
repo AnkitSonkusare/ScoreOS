@@ -391,11 +391,11 @@ export function AppShell() {
         )}
       </AnimatePresence>
 
-      {/* Edge-to-Edge Workspace Viewport — scrolls cleanly underneath the Liquid Glass bar */}
+      {/* Edge-to-Edge Workspace Viewport — scrolls cleanly behind the solid rounded navbar */}
       <main
         className={cn(
           "flex-1 w-full",
-          isChatRoute ? "overflow-hidden pt-[76px]" : "overflow-y-auto pt-[86px] pb-8"
+          isChatRoute ? "overflow-hidden pt-[70px]" : "overflow-y-auto pt-[72px] pb-8"
         )}
       >
         <motion.div

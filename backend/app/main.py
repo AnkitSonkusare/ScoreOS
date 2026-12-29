@@ -137,7 +137,7 @@ def create_app(
 
     app = FastAPI(
         title="ScoreOS API",
-        description="Local-First Academic Operating System Backend (Phase 0 & Phase 1)",
+        description="Local-First Academic Operating System Backend",
         version=settings.app_version,
         lifespan=lifespan,
     )

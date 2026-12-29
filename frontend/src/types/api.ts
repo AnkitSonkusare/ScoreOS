@@ -405,7 +405,6 @@ export interface ModuleManifestItem {
   name: string;
   description: string;
   category: "core" | "intelligence" | "assessment" | "analytics" | "productivity";
-  phase: number;
   version: string;
   is_core: boolean;
   is_implemented: boolean;

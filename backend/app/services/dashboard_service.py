@@ -347,7 +347,7 @@ def quick_search(db: Session, query: str, settings: Settings | None = None) -> Q
                     title=manifest.name,
                     subtitle=manifest.description[:110],
                     href="/modules",
-                    meta="Core" if manifest.is_core else f"Phase {manifest.phase}",
+                    meta="Core" if manifest.is_core else "Optional",
                 )
             )
             if len(modules) >= 6:

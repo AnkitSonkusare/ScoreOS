@@ -80,49 +80,32 @@
     letter-spacing: -0.015em;
   }
 
-  /* ================= LIQUID GLASS MATERIAL ================= */
+  /* ================= SIMPLE FLOATING ROUNDED NAVBAR ================= */
+  .top-navbar {
+    background-color: var(--navbar-bg);
+    border: 1px solid var(--navbar-border);
+    box-shadow: var(--navbar-shadow);
+    backdrop-filter: blur(16px);
+    -webkit-backdrop-filter: blur(16px);
+  }
+
+  /* ================= SUBTLE OVERLAY GLASS MATERIAL ================= */
   .liquid-glass {
     position: relative;
-    background: var(--glass-bg);
-    backdrop-filter: blur(28px) saturate(190%) brightness(1.04);
-    -webkit-backdrop-filter: blur(28px) saturate(190%) brightness(1.04);
+    background: var(--glass-specular), var(--glass-bg);
+    border: 1px solid var(--glass-border);
+    backdrop-filter: blur(16px);
+    -webkit-backdrop-filter: blur(16px);
     box-shadow: var(--glass-shadow);
   }
 
-  .liquid-glass::before {
-    content: "";
-    position: absolute;
-    inset: 0;
-    border-radius: inherit;
-    padding: 1px;
-    background: var(--glass-rim);
-    -webkit-mask:
-      linear-gradient(#fff 0 0) content-box,
-      linear-gradient(#fff 0 0);
-    -webkit-mask-composite: xor;
-    mask-composite: exclude;
-    pointer-events: none;
-  }
-
   .liquid-active-pill {
-    background: var(--glass-pill-active);
-    box-shadow:
-      0 2px 8px -2px rgba(15, 23, 42, 0.14),
-      inset 0 1px 0 rgba(255, 255, 255, 0.85),
-      inset 0 0 0 1px rgba(255, 255, 255, 0.35);
-  }
-  .dark .liquid-active-pill {
-    box-shadow:
-      0 4px 12px -2px rgba(0, 0, 0, 0.5),
-      inset 0 1px 0 rgba(255, 255, 255, 0.32),
-      inset 0 0 0 1px rgba(147, 197, 253, 0.22);
+    background: var(--navbar-active-bg);
   }
 
   /* Surface Primitives */
   .surface-panel {
     background-color: var(--surface-panel);
-    backdrop-filter: blur(12px);
-    -webkit-backdrop-filter: blur(12px);
     border: 1px solid var(--border-subtle);
     box-shadow: var(--shadow-sm);
   }
@@ -140,13 +123,12 @@
 
   .card-interactive {
     background-color: var(--surface-panel);
-    backdrop-filter: blur(12px);
-    -webkit-backdrop-filter: blur(12px);
     border: 1px solid var(--border-subtle);
     box-shadow: var(--shadow-sm);
-    transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
-      box-shadow 220ms cubic-bezier(0.22, 1, 0.36, 1),
-      border-color 180ms ease;
+    transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1),
+      box-shadow 200ms cubic-bezier(0.22, 1, 0.36, 1),
+      border-color 160ms ease,
+      background-color 160ms ease;
   }
 
   .card-interactive:hover {
@@ -207,10 +189,13 @@
     opacity: 0.45;
   }
 
+  .dark .card-interactive:hover {
+    background-color: var(--surface-elevated);
+    border-color: var(--border-default);
+  }
+
   .dock-tooltip {
-    background: var(--glass-bg);
-    backdrop-filter: blur(22px) saturate(180%);
-    -webkit-backdrop-filter: blur(22px) saturate(180%);
+    background: var(--surface-elevated);
     border: 1px solid var(--border-default);
     box-shadow: var(--shadow-md);
     color: var(--text-primary);
@@ -259,12 +244,12 @@
   font-size: 0.84em;
 }
 .scoreos-prose pre {
-  background: #0d121c;
+  background: #111318;
   color: #e6edf3;
   border-radius: 12px;
   padding: 14px 16px;
   overflow-x: auto;
-  border: 1px solid rgba(255, 255, 255, 0.09);
+  border: 1px solid rgba(255, 255, 255, 0.08);
   font-size: 0.84rem;
   line-height: 1.55;
 }
@@ -340,6 +325,11 @@
   border-radius: 10px;
   background: color-mix(in srgb, var(--surface-subtle) 45%, transparent);
   border: 1px solid var(--border-subtle);
+}
+
+.dark .scoreos-prose .katex-display {
+  background: #12141a;
+  border-color: var(--border-subtle);
 }
 
 .no-scrollbar::-webkit-scrollbar {

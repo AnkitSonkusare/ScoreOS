@@ -1,4 +1,4 @@
-"""Initial ScoreOS Phase 0 & Phase 1 schema with FTS5 index.
+"""Initial ScoreOS database schema with FTS5 index.
 
 Revision ID: 0001_initial
 Revises: None

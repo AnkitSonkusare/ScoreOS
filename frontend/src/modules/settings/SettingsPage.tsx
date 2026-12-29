@@ -156,45 +156,45 @@ function MiniOSPreview({ mode }: { mode: "light" | "dark" }) {
   const isDark = mode === "dark";
   return (
     <div
-      className={`h-24 w-full rounded-[12px] border p-2.5 flex flex-col gap-2 overflow-hidden relative ${
+      className={`h-24 w-full rounded-[12px] border flex flex-col gap-2 overflow-hidden relative ${
         isDark
-          ? "bg-gradient-to-br from-[#0b1328] via-[#070a11] to-[#081a1c] border-white/12"
-          : "bg-gradient-to-br from-[#e7effb] via-[#f3f5f9] to-[#e4f3f1] border-black/8"
+          ? "bg-[#0e0f12] border-white/10"
+          : "bg-[#f3f5f9] border-black/8"
       }`}
     >
-      {/* Mini floating liquid glass top bar */}
+      {/* Mini simple floating rounded navbar */}
       <div
-        className={`mx-auto flex h-4.5 w-[82%] items-center justify-between rounded-full px-2 ${
+        className={`mx-auto mt-2 flex h-4.5 w-[82%] items-center justify-between rounded-full px-2 border ${
           isDark
-            ? "bg-white/10 border border-white/20 backdrop-blur-md"
-            : "bg-white/75 border border-white shadow-sm backdrop-blur-md"
+            ? "bg-[#16181d] border-white/10"
+            : "bg-white border-black/10 shadow-xs"
         }`}
       >
-        <div className={`h-2 w-2 rounded-full ${isDark ? "bg-sky-400" : "bg-[#1d4ed8]"}`} />
+        <div className={`h-2 w-2 rounded-full ${isDark ? "bg-blue-500" : "bg-[#1d4ed8]"}`} />
         <div className="flex items-center gap-1">
-          <div className={`h-1.5 w-4 rounded-full ${isDark ? "bg-white/40" : "bg-slate-400/50"}`} />
-          <div className={`h-1.5 w-3 rounded-full ${isDark ? "bg-white/20" : "bg-slate-300/70"}`} />
-          <div className={`h-1.5 w-3 rounded-full ${isDark ? "bg-white/20" : "bg-slate-300/70"}`} />
+          <div className={`h-1.5 w-4 rounded-full ${isDark ? "bg-white/30" : "bg-slate-400/50"}`} />
+          <div className={`h-1.5 w-3 rounded-full ${isDark ? "bg-white/15" : "bg-slate-300/70"}`} />
+          <div className={`h-1.5 w-3 rounded-full ${isDark ? "bg-white/15" : "bg-slate-300/70"}`} />
         </div>
-        <div className={`h-2 w-4 rounded-full ${isDark ? "bg-white/85" : "bg-[#0f172a]"}`} />
+        <div className={`h-2 w-4 rounded-full ${isDark ? "bg-blue-500" : "bg-[#0f172a]"}`} />
       </div>
       {/* Mini spacious content */}
-      <div className="grid grid-cols-2 gap-1.5 flex-1">
+      <div className="grid grid-cols-2 gap-1.5 flex-1 px-2.5 pb-2.5">
         <div
           className={`rounded-[7px] p-1.5 space-y-1 ${
-            isDark ? "bg-[#121929]/90 border border-white/10" : "bg-white/90 border border-black/6 shadow-sm"
+            isDark ? "bg-[#16181d] border border-white/8" : "bg-white border border-black/6 shadow-sm"
           }`}
         >
           <div className="h-1 w-6 rounded-full bg-[#3b82f6]/80" />
-          <div className={`h-1.5 w-full rounded-full ${isDark ? "bg-white/25" : "bg-slate-300/80"}`} />
+          <div className={`h-1.5 w-full rounded-full ${isDark ? "bg-white/18" : "bg-slate-300/80"}`} />
         </div>
         <div
           className={`rounded-[7px] p-1.5 space-y-1 ${
-            isDark ? "bg-[#121929]/90 border border-white/10" : "bg-white/90 border border-black/6 shadow-sm"
+            isDark ? "bg-[#16181d] border border-white/8" : "bg-white border border-black/6 shadow-sm"
           }`}
         >
-          <div className="h-1 w-5 rounded-full bg-[#2dd4bf]/80" />
-          <div className={`h-1.5 w-3/4 rounded-full ${isDark ? "bg-white/25" : "bg-slate-300/80"}`} />
+          <div className="h-1 w-5 rounded-full bg-[#34d399]/80" />
+          <div className={`h-1.5 w-3/4 rounded-full ${isDark ? "bg-white/18" : "bg-slate-300/80"}`} />
         </div>
       </div>
     </div>

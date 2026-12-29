@@ -39,7 +39,7 @@ const STATIC_PAGES: QuickSearchItem[] = [
   { id: "page-ws", type: "page", title: "My Workspace", subtitle: "Semesters, subjects & syllabus manager", href: "/workspace", meta: "Page" },
   { id: "page-lib", type: "page", title: "Document Library", subtitle: "Upload, inspect pages, chunks & assets", href: "/library", meta: "Page" },
   { id: "page-chat", type: "page", title: "AI Study Chat", subtitle: "Grounded Q&A with citations & @-mentions", href: "/chat", meta: "Page" },
-  { id: "page-mod", type: "page", title: "Modules", subtitle: "Core & upcoming ScoreOS modules", href: "/modules", meta: "Page" },
+  { id: "page-mod", type: "page", title: "Modules", subtitle: "Core & optional ScoreOS modules", href: "/modules", meta: "Page" },
   { id: "page-set-gen", type: "page", title: "Settings · General", subtitle: "Theme, base prompt & Stop All Processes", href: "/settings?tab=general", meta: "Settings" },
   { id: "page-set-prov", type: "page", title: "Settings · AI Providers", subtitle: "Models, fallbacks, Vision & embeddings", href: "/settings?tab=providers", meta: "Settings" },
   { id: "page-set-stor", type: "page", title: "Settings · Storage & Backups", subtitle: "SQLite, Qdrant, backups & reset", href: "/settings?tab=storage", meta: "Settings" },

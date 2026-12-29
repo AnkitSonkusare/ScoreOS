@@ -75,7 +75,7 @@ All error responses follow: `{ "error": { "code": "...", "message": "...", "deta
 
 ## 7. Modules, Settings & Storage
 - `GET /modules` — All registered module manifests merged with live DB `enabled` states.
-- `PATCH /modules/{module_id}` — Enable/disable (rejects disabling core modules or activating unimplemented future modules with clear 400 error).
+- `PATCH /modules/{module_id}` — Enable/disable optional modules (rejects disabling core modules with a 400 error).
 - `GET /settings` — General app settings, base prompt, learner profile preferences.
 - `PATCH /settings` — Persists general settings and/or learner preferences.
 - `GET /storage/stats` — Paths, SQLite size, Qdrant index size, uploads size, assets size, total disk usage, table counts, integrity check status, embedding coverage.

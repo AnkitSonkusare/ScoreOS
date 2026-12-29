@@ -3,14 +3,14 @@
 Thank you for helping make **ScoreOS** a fast, reliable, local-first Academic Operating System!
 
 ## Development Scope
-The current open-source release is the **Base Version (Phase 0 & Phase 1)**:
+ScoreOS includes:
 - Academic Workspace (semesters, subjects, syllabus units & topics)
-- Document Library & Vision AI Pipeline (all resource pages converted to images via `pypdfium2`/Pillow/optional LibreOffice and read by Vision AI)
+- Document Library & Vision AI Pipeline (all resource pages converted to images via `pypdfium2`/Pillow/optional LibreOffice and read by Vision AI, with automatic text fallback)
 - Local Hybrid RAG (`SQLite FTS5` + `Qdrant Local` + optional offline `multilingual-e5-small`)
-- Grounded AI Study Chat (multi-provider, streaming SSE, citations, syllabus-gap ask-first, Save as Note)
+- Grounded AI Study Chat (multi-provider, streaming SSE, citations, syllabus-gap ask-first, Save as Note, PDF export)
+- Adaptive AI Learning Agent (student profile, continuous signals, Suggest-then-Apply adaptations, knowledge gaps, exam urgency)
+- PYQ Intelligence / PYQ Exam Coach (toggleable module under `backend/app/services/pyq/` and `frontend/src/modules/pyq/`)
 - Module Manager & Local Settings
-
-Phase 3 (**PYQ Exam Coach**) is implemented as a toggleable module under `backend/app/services/pyq/` and `frontend/src/modules/pyq/`. Future modules (Exam Simulator, Answer Evaluation, Mistake Memory, Marks Analytics, Marks Prediction, Smart Revision, Study Planner, Knowledge Graph) are tracked as roadmap slots inside the Module Manager.
 
 ## Local Setup
 1. Run the setup script for your OS (`scripts/setup.ps1` on Windows or `scripts/setup.sh` on macOS/Linux).

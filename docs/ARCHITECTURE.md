@@ -30,7 +30,7 @@ No external cloud account, remote database, Docker daemon, or microservice clust
 │  └──────────────────┘  └──────────────────┘  └────────────────────┘  │
 │                                                                      │
 │  ┌────────────────────────────────────────────────────────────────┐  │
-│  │ Module Registry (Core + Phase 2–7 Extensible Plugin Slots)     │  │
+│  │ Module Registry (Core + Optional Toggleable Modules)           │  │
 │  └────────────────────────────────────────────────────────────────┘  │
 └───────────────┬──────────────────────┬───────────────────────┬───────┘
                 │                      │                       │
@@ -64,7 +64,7 @@ No external cloud account, remote database, Docker daemon, or microservice clust
   - `providers/`: `OpenAICompatibleAdapter` using `httpx.AsyncClient` for chat streaming (SSE parsing), non-streaming completion, model listing (`/models`), embeddings, and vision image payloads (`data:` base64). Supports OpenRouter, NVIDIA NIM, Ollama, LM Studio, and custom endpoints without hardcoding any provider or model.
   - `routing/`: `ModelRouter` resolving active chat provider/model and active embedding provider/model from DB configuration.
   - `prompts/`: Configurable base academic tutor prompt, language/complexity/pace directives, grounding rules, and prompt-injection defense rules.
-- `modules/`: `ModuleRegistry` & `ModuleManifest` dataclass declaring `id`, `name`, `description`, `category`, `phase`, `version`, `enabled`, `core`, `implemented`, `route`, `icon`, `dependencies`, `capabilities`. Future modules live logically under `modules/<module_id>/` and can plug in routes and UI views without modifying core routing logic.
+- `modules/`: `ModuleRegistry` & `ModuleManifest` model declaring `id`, `name`, `description`, `category`, `version`, `enabled`, `is_core`, `is_implemented`, `routes`, `nav_entry`, `dependencies`, and `capabilities`.
 - `api/v1/`: Thin FastAPI routers wired cleanly to services.
 
 ## 3. Frontend Module Layout (`frontend/src/`)
@@ -84,7 +84,7 @@ No external cloud account, remote database, Docker daemon, or microservice clust
 
 ## 4. Module Registry Design
 
-Every module (core or future) declares a manifest:
+Every module (core or optional) declares a manifest:
 
 ```python
 class ModuleManifest(BaseModel):
@@ -92,18 +92,17 @@ class ModuleManifest(BaseModel):
     name: str
     description: str
     category: Literal["core", "intelligence", "assessment", "analytics", "productivity"]
-    phase: int
     version: str
     is_core: bool = False
-    is_implemented: bool = False
-    default_enabled: bool = False
+    is_implemented: bool = True
+    default_enabled: bool = True
     nav_entry: NavEntry | None = None
     dependencies: list[str] = []
     routes: list[str] = []
     capabilities: list[str] = []
 ```
 
-Persisted enable/disable states live in `module_states` table in SQLite. Core modules cannot be disabled. Unimplemented future modules display honest development status (`Planned · Phase N`) and cannot falsely claim active functionality.
+Persisted enable/disable states live in `module_states` table in SQLite. Core modules cannot be disabled; optional modules (such as `pyq_intelligence`) can be toggled cleanly.
 
 ## 5. Key Data Flows
 

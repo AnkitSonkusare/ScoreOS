@@ -1,1 +1,1 @@
-"""Extensible module registry architecture for ScoreOS core and future modules."""
+"""Module registry for ScoreOS core and optional modules."""

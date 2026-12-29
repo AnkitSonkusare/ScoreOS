@@ -12,9 +12,6 @@ const CATEGORIES = [
   { id: "all", label: "All" },
   { id: "core", label: "Core" },
   { id: "intelligence", label: "Intelligence" },
-  { id: "assessment", label: "Assessment" },
-  { id: "analytics", label: "Analytics" },
-  { id: "productivity", label: "Productivity" },
 ] as const;
 
 export function ModulesPage() {
@@ -67,13 +64,13 @@ export function ModulesPage() {
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
           <p className="font-mono text-[10px] uppercase tracking-[0.08em] text-[var(--text-tertiary)]">
-            System Registry · {activeCount} Active / {modules.length - activeCount} Planned
+            System Registry · {activeCount} Active / {modules.length} Total
           </p>
           <h2 className="mt-1 font-[var(--font-display)] text-[26px] font-semibold tracking-[-0.03em] text-[var(--text-primary)]">
             Modules
           </h2>
           <p className="mt-1 text-[13px] text-[var(--text-secondary)] max-w-2xl">
-            Extensible architecture separating Core Phase 0–3 systems from upcoming optional capabilities.
+            Built-in core systems and toggleable optional modules powering your local study desk.
           </p>
         </div>
       </div>

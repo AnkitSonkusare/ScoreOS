@@ -25,7 +25,6 @@ A **local-first, open-source Academic Operating System** that turns your syllabi
   <a href="#-part-1-setup-guide-no-coding-experience-needed"><strong>Setup Guide</strong></a> ·
   <a href="#-part-2-user-guide"><strong>User Guide</strong></a> ·
   <a href="#-part-3-how-scoreos-works-technical"><strong>How It Works</strong></a> ·
-  <a href="#-roadmap-planned-modules"><strong>Roadmap</strong></a> ·
   <a href="#-security--privacy"><strong>Privacy</strong></a> ·
   <a href="./CONTRIBUTING.md"><strong>Contribute</strong></a>
 </p>
@@ -38,7 +37,7 @@ A **local-first, open-source Academic Operating System** that turns your syllabi
   <img alt="ScoreOS Home Screen — Local-First Academic Operating System" src="./docs/screenshots/home-light.png" width="100%" />
 </picture>
 
-<sub><em>ScoreOS adapts automatically to light and dark modes (Porcelain Glass &amp; Midnight Sapphire). Toggle anytime from the top dock.</em></sub>
+<sub><em>ScoreOS adapts automatically to light and dark modes (Porcelain Light &amp; Charcoal Dark). Toggle anytime from the top dock.</em></sub>
 
 </div>
 
@@ -56,7 +55,7 @@ Most AI study tools upload all your files to someone else's cloud, lose track of
 - **Honest answers with citations** — AI answers cite exact page numbers with compact `[1]` pills and hover previews instead of inventing facts.
 - **Works with any AI provider** — Plug in free or paid API keys (OpenRouter, Gemini, Groq, NVIDIA NIM, OpenAI, Mistral, DeepSeek) or run 100% offline with Ollama / LM Studio.
 
-> **Version note:** This repository ships **Phase 0, Phase 1, Phase 2 & Phase 3** — Academic Workspace, Syllabus Import, Document Library, Local Hybrid RAG, AI Study Chat, **Adaptive AI Learning Agent**, **Usage & Tokens History**, **PYQ Exam Coach** (9-engine modular backend, 4 focused tabs: *Study Plan*, *Repeated Questions*, *Question Bank*, and *Papers & Fixes*, generalized optional-choice marks analyzer, single-paper support, optional claim-checked *1-Minute Game Plan*, and AI Chat PYQ retrieval), Settings, and Module Manager. Advanced Phase 4–6 modules appear honestly as **Planned** slots in the Module Manager (see [Roadmap](#-roadmap-planned-modules)).
+> **Included features:** Academic Workspace, Syllabus Import, Document Library, Local Hybrid RAG, AI Study Chat, **Adaptive AI Learning Agent**, **Usage & Tokens History**, **PYQ Exam Coach** (9-engine modular backend, 4 focused tabs: *Study Plan*, *Repeated Questions*, *Question Bank*, and *Papers & Fixes*, generalized optional-choice marks analyzer, single-paper support, optional claim-checked *1-Minute Game Plan*, and AI Chat PYQ retrieval), Settings, and Module Manager.
 
 ---
 
@@ -187,12 +186,12 @@ Everything lives inside one clean floating glass bar at the top of the screen:
 
 | Button | Shortcut | Where It Takes You |
 | :--- | :--- | :--- |
-| **ScoreOS Logo** | — | Permanent **Home** page (overview, setup status & roadmap) |
+| **ScoreOS Logo** | — | Permanent **Home** page (overview, setup status & active modules) |
 | **Dashboard** | `Alt + 1` | Student-focused daily study desk |
 | **Workspace** | `Alt + 2` | Semesters, subjects, exam dates & syllabus units/topics |
 | **Library** | `Alt + 3` | Upload, filter, inspect & manage all study files |
 | **AI Chat** | `Alt + 4` | Grounded study chat with citations & PDF export |
-| **Modules** | — | Core active modules & future roadmap slots |
+| **Modules** | — | Core & toggleable optional modules |
 | **Settings** | — | Theme, AI providers, fallbacks, storage, backups & Stop All |
 | **`⌘K` Search** | `Ctrl + K` | Instant omni-search across every subject, note, chat & setting |
 | **`+ New`** | — | Quick create Subject, upload Documents, or start AI Chat |
@@ -202,7 +201,7 @@ Everything lives inside one clean floating glass bar at the top of the screen:
 
 ### 1. Home Page — Light & Dark Themes
 
-Clicking the **ScoreOS logo** from anywhere brings you back to the Home overview, displaying your live local vault counts, setup checklist (which automatically checks off completed steps), core capabilities, processing pipeline, and upcoming modules.
+Clicking the **ScoreOS logo** from anywhere brings you back to the Home overview, displaying your live local vault counts, setup checklist (which automatically checks off completed steps), core capabilities, processing pipeline, and active modules.
 
 <table>
   <tr>
@@ -212,7 +211,7 @@ Clicking the **ScoreOS logo** from anywhere brings you back to the Home overview
     </td>
     <td width="50%" align="center">
       <img alt="ScoreOS Home Page — Dark Mode" src="./docs/screenshots/home-dark.png" />
-      <br /><sub><strong>Dark Mode</strong> (Midnight Sapphire)</sub>
+      <br /><sub><strong>Dark Mode</strong> (Neutral Charcoal)</sub>
     </td>
   </tr>
 </table>
@@ -368,8 +367,8 @@ flowchart LR
 | **Optional Offline Embeddings** | [`local_embedder.py`](./backend/app/rag/embeddings/local_embedder.py) runs `intfloat/multilingual-e5-small` (384-dim quantized ONNX, 100+ languages) on CPU via `fastembed` with automatic `passage:`/`query:` prefixes and a one-click SSE installer/downloader. |
 | **Syllabus Import Engine** | [`syllabus_import_service.py`](./backend/app/services/syllabus_import_service.py) extracts uploaded files or pasted images/text, parses structured JSON with your Chat LLM (+ fallback provider), and drops gracefully to a deterministic regex parser when offline — always presenting an editable preview before committing to SQLite and syncing FTS5/Qdrant metadata. |
 | **Rolling Chat Memory, Token Diet & Failover** | Keeps the latest 4 messages verbatim (with head/tail trimming only when history exceeds ~1,300 tokens), compacts older turns locally at zero LLM cost, deduplicates near-identical retrieved chunks, uses compact `[1] File p.3` headers, tightens system directives, and packs context within `2200` tokens. If the primary provider fails before streaming starts, ScoreOS retries transparently on your configured fallback. |
-| **Adaptive AI Learning Agent (Phase 2)** | Continuously tracks English/Hinglish confusion cues, feedback chips, mode/language switches, regenerate clicks, and syllabus-gap hits locally; surfaces transparent **Suggest-then-Apply** cards after 3+ consistent signals; tracks per-subject overrides and `exam_date` urgency (`≤ 10` days); injects a compact adaptive block directly into AI Chat without separate classroom pages. |
-| **PYQ Exam Coach (Phase 3)** | Reuses already-parsed Library PDFs (0× double Vision cost), supports `Ctrl+V` screenshot paste, extracts questions offline with regex (+ optional **Refine with AI**), handles internal-choice exam papers (`Solve any N`, `OR`, equal-mark pools + mandatory questions) generically, verifies papers side-by-side with scanned page previews (separate **Paper issues** & **Question issues** counts), runs a 9-engine deterministic backend (multi-topic mapping with manual lock, pure cross-paper duplicates, 3-way syllabus coverage, evolution warnings, pacing & mistake memory), works even on **1 paper**, offers an optional claim-checked **1-Minute Game Plan**, and connects every action directly to scoped AI Chat, Practice, or Library upload. |
+| **Adaptive AI Learning Agent** | Continuously tracks English/Hinglish confusion cues, feedback chips, mode/language switches, regenerate clicks, and syllabus-gap hits locally; surfaces transparent **Suggest-then-Apply** cards after 3+ consistent signals; tracks per-subject overrides and `exam_date` urgency (`≤ 10` days); injects a compact adaptive block directly into AI Chat without separate classroom pages. |
+| **PYQ Exam Coach** | Reuses already-parsed Library PDFs (0× double Vision cost), supports `Ctrl+V` screenshot paste, extracts questions offline with regex (+ optional **Refine with AI**), handles internal-choice exam papers (`Solve any N`, `OR`, equal-mark pools + mandatory questions) generically, verifies papers side-by-side with scanned page previews (separate **Paper issues** & **Question issues** counts), runs a 9-engine deterministic backend (multi-topic mapping with manual lock, pure cross-paper duplicates, 3-way syllabus coverage, evolution warnings, pacing & mistake memory), works even on **1 paper**, offers an optional claim-checked **1-Minute Game Plan**, and connects every action directly to scoped AI Chat, Practice, or Library upload. |
 | **Local Usage & Tokens Telemetry** | Captures exact provider `usage` JSON (via `stream_options: {"include_usage": true}` with automatic fallback retry) across Chat, Vision, Embeddings, PYQ Import, and Background Gap Extractor, honestly flagging character-based estimates (`~chars/4`). |
 | **Secret Storage & Hygiene** | API keys are encrypted at rest with **Fernet** (`data/config/secret.key`, optional OS keyring), redacted from logs, never returned in plaintext to the frontend, and cleared automatically if a provider's server URL changes. Local ZIP backups exclude `secret.key` (`database/scoreos.db` inside backups holds ciphertext only). Docker binds to `127.0.0.1:8000` by default — put a reverse proxy with authentication or an SSH tunnel in front of it for any remote hosting. |
 | **Accurate Progress Events** | Backend emits WebSocket `job.updated` events with monotonic parsed-page progress (`Parsed page N (done/total done)`) strictly after each page finishes parsing. |
@@ -379,27 +378,27 @@ flowchart LR
 ```text
 ScoreOS/
 ├── backend/
-│   ├── alembic/                      # SQLite schema migrations (0001–0010)
+│   ├── alembic/                      # SQLite schema migrations (0001–0011)
 │   ├── app/
 │   │   ├── ai/                       # OpenAI-compatible gateway, capability checker, prompts
-│   │   ├── api/v1/                   # FastAPI routers (academic, documents, search, chat, settings, modules)
-│   │   ├── core/                     # Config, Fernet secrets, logging, exceptions
+│   │   ├── api/v1/                   # FastAPI routers (academic, adaptive, documents, pyq, search, chat, system)
+│   │   ├── core/                     # Config, Fernet secrets, origin guard, logging, exceptions
 │   │   ├── database/                 # SQLAlchemy engine, WAL config, FTS5 helpers
 │   │   ├── document_processing/      # Parsers, page renderer, Vision client, sanitizer, chunker, worker, indexer
 │   │   ├── models/                   # ORM models
-│   │   ├── modules/                  # Module registry (core + planned manifests)
+│   │   ├── modules/                  # Module registry (core + optional manifests)
 │   │   ├── rag/                      # Embeddings (API + FastEmbed), Qdrant adapter, hybrid RRF retriever, context assembler
 │   │   ├── schemas/                  # Pydantic v2 request/response contracts
-│   │   └── services/                 # Business logic (academic, syllabus_import, document, chat, dashboard, search, settings)
+│   │   └── services/                 # Business logic (academic, adaptive, syllabus_import, document, pyq/*, chat, dashboard, usage, settings)
 │   ├── requirements.txt              # Core lightweight Python dependencies
 │   ├── requirements-optional.txt     # Optional fastembed for offline CPU embeddings
-│   └── tests/                        # Unit, integration & RAG evaluation suite (eval_rag.py)
+│   └── tests/                        # Unit, integration, security & RAG evaluation suite (eval_rag.py)
 ├── frontend/
 │   ├── public/brand/                 # Theme-aware logos & favicons
 │   └── src/
 │       ├── components/               # TopLiquidDock, OSDeskStage3D, ImportSyllabusModal, AcademicMarkdown, GlobalSearchModal, UI kit
 │       ├── layouts/                  # AppShell with WebSocket live task center
-│       ├── modules/                  # home, dashboard, workspace, library, chat, modules-manager, settings
+│       ├── modules/                  # home, dashboard, workspace, library, chat, pyq, modules-manager, settings
 │       ├── services/                 # API client, SSE streamer, WebSocket client
 │       ├── stores/                   # Zustand global UI & theme state
 │       └── utils/                    # Formatting & print-ready PDF chat exporter
@@ -439,23 +438,6 @@ npm --prefix frontend test
 
 ---
 
-## 🗺️ Roadmap (Planned Modules)
-
-ScoreOS uses a modular registry so future phases plug directly into the existing local vault without rewriting the base application. These modules appear transparently as **Planned** inside **Modules**:
-
-| Module | Phase | Description |
-| :--- | :---: | :--- |
-| **Exam Simulator** | Phase 4 | Timed mock exams built from syllabus units, PYQs, and marking schemes |
-| **Answer Evaluation** | Phase 5 | Rubric-based grading for typed and handwritten answers |
-| **Mistake Memory** | Phase 5 | Track conceptual errors, sign mistakes, and missing keywords with targeted drills |
-| **Marks Analytics** | Phase 5 | Internal, mid-sem, practical, and end-sem tracking with SGPA/CGPA rules |
-| **Marks Prediction** | Phase 5 | Confidence-bounded score estimates and what-if simulations |
-| **Smart Revision** | Phase 6 | Spaced-repetition flashcards, active recall, and formula sheets |
-| **Study Planner** | Phase 6 | Adaptive daily/weekly study schedules with backlog recovery |
-| **Knowledge Graph** | Phase 6 | Interactive concept graph linking prerequisites, topics, notes, and PYQs |
-
----
-
 ## 🔒 Security & Privacy
 
 - Binds to **`127.0.0.1`** locally by default — not exposed to the internet.
@@ -469,7 +451,6 @@ ScoreOS uses a modular registry so future phases plug directly into the existing
 - [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) — System design & module boundaries
 - [`docs/DATABASE_SCHEMA.md`](./docs/DATABASE_SCHEMA.md) — SQLite schema & Alembic migrations
 - [`docs/API_DESIGN.md`](./docs/API_DESIGN.md) — REST, SSE & WebSocket contracts
-- [`docs/IMPLEMENTATION_PLAN.md`](./docs/IMPLEMENTATION_PLAN.md) — Phase 0, Phase 1 & Phase 2 execution roadmap
 - [`CONTRIBUTING.md`](./CONTRIBUTING.md) — How to contribute
 
 ## License

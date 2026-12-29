@@ -100,7 +100,7 @@ def test_pyq_parse_cluster_analytics_gaps_and_module_toggle(tmp_path: Path) -> N
         assert any(ut["topic_title"] == "Quantum Teleportation" for ut in an["untested_topics"])
         assert an["top_topics"][0]["topic_title"] == "de-Broglie wavelength"
 
-        # 5. Practice attempt: rating Missed twice softly adds a Phase 2 KnowledgeGap!
+        # 5. Practice attempt: rating Missed twice softly adds a KnowledgeGap!
         qs = client.get(f"/api/v1/pyq/questions?subject_id={subj_id}&repeats_only=true").json()
         assert len(qs) == 2
         qid = qs[0]["id"]
